@@ -27,6 +27,15 @@ struct RunParameters {
 RunParameters parseRayParamFile(const std::string& fileName);
 void writeIonisationState(const std::string& fileName, Mesh& mesh, double time);
 
+// Wall-clock timer for the run summary
+struct PhaseTimer {
+	using clock = std::chrono::steady_clock;
+	double seconds = 0.0;
+	clock::time_point start;
+	void begin() { start = clock::now(); }
+	void end()   { seconds += std::chrono::duration<double>(clock::now() - start).count(); }
+};
+
 static std::string formatSnapshotIndex(int index) {
 	std::ostringstream ss;
 	ss << std::setw(3) << std::setfill('0') << index;
@@ -59,7 +68,10 @@ int main(int argc, char* argv[]) {
 
 	std::cout << "Starting VoroLite++ RT (Version 1.0)!" << std::endl;
 
+	PhaseTimer tMesh, tSetup, tRT, tChem, tOutput;
+
 	try {
+		tMesh.begin();
 		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile);
 
 		// Mesh converts maxRadius and the source position to physical internal units
@@ -69,6 +81,8 @@ int main(int argc, char* argv[]) {
 		else
 			source = std::make_unique<SourceVariable>(mesh.sourcePosition, par.lumTotal, par.lightcurveFile);
 
+		tMesh.end();
+
 		Rays rays(par.HIionisationCrossSection, par.HeIionisationCrossSection, par.HeIIionisationCrossSection,
 		          par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
 		Photochemistry photochemistry(mesh, par.HIionisationCrossSection, par.HeIionisationCrossSection,
@@ -77,7 +91,9 @@ int main(int argc, char* argv[]) {
 		writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(0) + ".txt", mesh, 0.0);
 
 		std::cout << "Setting up rays..." << std::endl;
+		tSetup.begin();
 		rays.calculateRays();
+		tSetup.end();
 		std::cout << "Setting up rays OK." << std::endl;
 		rays.outputResults(par.outputDirectory + "rays_output_" + formatSnapshotIndex(0) + ".txt");
 
@@ -93,14 +109,22 @@ int main(int argc, char* argv[]) {
 			photochemistry.storeOldIonisation();
 
 			// Predictor: RT with the old ionisation state, then time-averaged HII fraction over the step
+			tRT.begin();
 			mesh.resetPhotons();
 			rays.doRadiativeTransfer(time, par.dtime, false);
+			tRT.end();
+			tChem.begin();
 			photochemistry.predictIonisation(par.dtime);
+			tChem.end();
 
 			// Corrector: RT with the predicted HII fraction, then the final update
+			tRT.begin();
 			mesh.resetPhotons();
 			rays.doRadiativeTransfer(time, par.dtime, true);
+			tRT.end();
+			tChem.begin();
 			photochemistry.evolveIonisation(par.dtime);
+			tChem.end();
 
 			const double newTime = (step + 1) * par.dtime;
 			if (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12)) {
@@ -108,14 +132,21 @@ int main(int argc, char* argv[]) {
 				while (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12))
 					++outputIndex;
 				std::cout << "outputIndex = " << outputIndex << " time = " << newTime << std::endl;
+				tOutput.begin();
 				writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(outputIndex) + ".txt",
 				                     mesh, newTime);
+				tOutput.end();
 			}
 		}
 	} catch (const std::exception& e) {
 		std::cerr << "Error: " << e.what() << std::endl;
 		return 1;
 	}
+
+	std::cout << std::fixed << std::setprecision(2)
+	          << "Timing [s]: read+mesh " << tMesh.seconds << ", ray set-up " << tSetup.seconds
+	          << ", transfer " << tRT.seconds << ", ionisation " << tChem.seconds
+	          << ", output " << tOutput.seconds << std::endl;
 
 	return 0;
 }
