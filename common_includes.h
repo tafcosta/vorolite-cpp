@@ -29,6 +29,9 @@
 #include <vector>
 
 #include <H5Cpp.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "chealpix.h"   // has its own extern "C" guards
 
 #endif /* COMMON_INCLUDES_H_ */

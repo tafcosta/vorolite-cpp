@@ -59,6 +59,7 @@ public:
 	double getDensity(int iCell);
 	double getHNumberDensity_in_cgs(int iCell);
 	double getHeNumberDensity_in_cgs(int iCell);
+	double getVolume_in_cgs(int iCell);
 	std::vector<float> getCoordinates(int iCell);
 
 	double getMeanMolecularWeight(int iCell);
@@ -94,6 +95,10 @@ private:
     std::vector<double> cellHeIIFraction;
     std::vector<double> cellHeIIIFraction;
 
+    std::vector<double> cellHNumberDensity_cgs;
+    std::vector<double> cellHeNumberDensity_cgs;
+    std::vector<double> cellVolume_cgs;
+
     std::vector<double> cellPhotonAbsorptionRateHI;
     std::vector<double> cellPhotonAbsorptionRateHeI;
     std::vector<double> cellPhotonAbsorptionRateHeII;
@@ -107,9 +112,7 @@ private:
 	void appendStarFormationRate(H5::H5File& file);
     void readHeader(H5::H5File& file);
 
-	std::vector<std::vector<int> > collectNeighbours(const std::vector<std::pair<int, int>>& IdPairs, std::vector<int>& cellIDs);
-	std::vector<int> getCellIDs(const std::vector<std::pair<int, int>>& IdPairs);
-	std::vector<std::pair<int, int>> readVoronoiIndices(const std::string& filename);
+	std::vector<std::vector<int>> readNeighbourList(const std::string& filename);
 
 	void getNumCellsInRegion();
 	void readSnapshot(const std::string& snapshotFile);
@@ -118,8 +121,6 @@ private:
 protected:
 	std::string fileMeshIndices;
 	std::string snapshot;
-
-	std::vector<std::pair<int, int>> IdPairs;
 
 };
 

@@ -25,6 +25,7 @@ VoroLite++ is a C++ tool designed for ray tracing on a Voronoi grid. It performs
 2. Compile:
    - `make`
    - If HDF5 or chealpix are not in the default locations, pass them in, e.g. `make HDF5_INC=/path/include HDF5_LIB=/path/lib HEALPIX_INC=... HEALPIX_LIB=...`
+   - OpenMP is on by default. On macOS, Apple clang needs `brew install libomp`; or build single-threaded with `make OPENMP=0`.
 
 3. The executable `vorolite` will be created.
 
@@ -69,13 +70,16 @@ outputDirectory = /path/to/output/
 - `lightcurveFile` (optional): Two columns, time (code units) and photon rate (photons/s); comma or space separated, `#` comments allowed. When set, it replaces `lumTotal` with a linearly interpolated light curve.
 
 2. **Run**:
-- `./vorolite rayParam.txt`
+- `OMP_NUM_THREADS=16 ./vorolite rayParam.txt`
+- A timing summary (reading, ray set-up, transfer, ionisation, output) is printed at the end.
 
-3. **Output**: Each `HIIfraction_NNN.txt` has one line per cell with the columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate (1/s), time (code units). `rays_output_000.txt` lists, for each ray, its direction, HI column, distance travelled, a flag for problematic rays and the cell it was aimed at.
+3. **Output**: Each `HIIfraction_NNN.txt` has one line per cell with the columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate (1/s), time (code units). `rays_output_000.txt` lists, for each ray, its direction, initial HI column out to `maxRadius` (cm^-2), distance travelled, a flag for problematic rays and the cell it was aimed at.
 
 ## Method notes
 
 - One ray is cast from the source's host cell towards the centre of every other cell within `maxRadius`. Rays in the same HEALPix pixel share that pixel's share of the luminosity equally.
+- Ray paths are traced once and stored as one flat array (about 16 bytes per cell crossing); the set-up prints how many crossings there are and how much memory they take.
+- Rays, and cells in the ionisation update, are shared between OpenMP threads. Each thread keeps its own per-cell photon sums (16 bytes per cell per thread), added in a fixed order, so results are reproducible for a given thread count and differ only at round-off level between thread counts.
 - Transfer along each ray is photon-conserving. A cell only receives photons once light has had time to reach the point where the ray leaves it (evaluated at the middle of each step).
 - Ionisation is advanced with a predictor-corrector scheme: an RT pass with the old state gives a time-averaged HII fraction, and a second RT pass with that fraction gives the final update, using the analytic relaxation towards equilibrium.
 - Star-forming cells are assigned 10^4 K; other cells take their temperature from the snapshot internal energy and the current mean molecular weight.

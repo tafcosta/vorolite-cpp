@@ -24,7 +24,7 @@ Photochemistry::Equilibrium Photochemistry::getHydrogenEquilibrium(int iCell, do
 	const double temperature = mesh.getTemperature_in_K(iCell);
 
 	const double electronDensity = xHII * nH + (yHe + 2.0 * zHe) * nHe;
-	const double volume = mesh.getMass(iCell) / mesh.getDensity(iCell) * std::pow(mesh.unitLength, 3);
+	const double volume = mesh.getVolume_in_cgs(iCell);
 
 	// Photoionisation rate per neutral H atom, from the photons absorbed in this cell during the RT pass.
 	const double neutralFraction = std::max(1.0 - xHII, 1e-10);
@@ -41,6 +41,7 @@ Photochemistry::Equilibrium Photochemistry::getHydrogenEquilibrium(int iCell, do
 // Predictor: time-averaged HII fraction over the step, used for the second RT pass.
 void Photochemistry::predictIonisation(double dtime) {
 	const double dtime_in_cgs = dtime * mesh.unitLength / mesh.unitVelocity;
+	#pragma omp parallel for schedule(static)
 	for (int iCell = 0; iCell < mesh.numCells; ++iCell) {
 		const double xH = mesh.xH_old[iCell];
 		const Equilibrium eq = getHydrogenEquilibrium(iCell, xH);
@@ -57,6 +58,7 @@ void Photochemistry::predictIonisation(double dtime) {
 // The result is not allowed to drop below the initial (e.g. UV background) HII fraction.
 void Photochemistry::evolveIonisation(double dtime) {
 	const double dtime_in_cgs = dtime * mesh.unitLength / mesh.unitVelocity;
+	#pragma omp parallel for schedule(static)
 	for (int iCell = 0; iCell < mesh.numCells; ++iCell) {
 		const double oldxH = mesh.xH_old[iCell];
 		const Equilibrium eq = getHydrogenEquilibrium(iCell, mesh.xH_pred[iCell]);
@@ -152,6 +154,7 @@ double Photochemistry::getHeIIcollisionalIonisationCoefficient(double T)
 }
 
 void Photochemistry::storeOldIonisation() {
+	#pragma omp parallel for schedule(static)
 	for (int iCell = 0; iCell < mesh.numCells; ++iCell)
 		mesh.xH_old[iCell] = mesh.getHIIFraction(iCell);
 }

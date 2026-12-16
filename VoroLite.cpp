@@ -67,6 +67,9 @@ int main(int argc, char* argv[]) {
 	}
 
 	std::cout << "Starting VoroLite++ RT (Version 1.0)!" << std::endl;
+#ifdef _OPENMP
+	std::cout << "Running with " << omp_get_max_threads() << " OpenMP threads" << std::endl;
+#endif
 
 	PhaseTimer tMesh, tSetup, tRT, tChem, tOutput;
 

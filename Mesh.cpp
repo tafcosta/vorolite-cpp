@@ -89,8 +89,18 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
     xH_old.resize(numCells, 0.0);
     xH_pred.resize(numCells, 0.0);
 
-	IdPairs       = readVoronoiIndices(fileMeshIndices);
-	neighbourList = collectNeighbours(IdPairs, cellIDs);
+	// Quantities that do not change during the run, cached per cell
+	const double densityToNumber = unitMass / (unitLength * unitLength * unitLength) / protonMass;
+	cellHNumberDensity_cgs.resize(numCells);
+	cellHeNumberDensity_cgs.resize(numCells);
+	cellVolume_cgs.resize(numCells);
+	for (int iCell = 0; iCell < numCells; ++iCell) {
+		cellHNumberDensity_cgs[iCell]  = xHydrogen * cellDensity[iCell] * densityToNumber;
+		cellHeNumberDensity_cgs[iCell] = yHelium   * cellDensity[iCell] * densityToNumber / 4.0;
+		cellVolume_cgs[iCell]          = cellMass[iCell] / cellDensity[iCell] * unitLength * unitLength * unitLength;
+	}
+
+	neighbourList = readNeighbourList(fileMeshIndices);
 }
 
 double Mesh::getMass(int iCell){
@@ -110,12 +120,15 @@ double Mesh::getStarFormationRate(int iCell){
 }
 
 double Mesh::getHNumberDensity_in_cgs(int iCell){
-	return xHydrogen * cellDensity[iCell] / protonMass * unitMass / std::pow(unitLength, 3.0);
+	return cellHNumberDensity_cgs[iCell];
 }
 
 double Mesh::getHeNumberDensity_in_cgs(int iCell) {
-    double heliumMass = 4.0 * protonMass;
-    return yHelium * cellDensity[iCell] / heliumMass * unitMass / std::pow(unitLength, 3.0);
+	return cellHeNumberDensity_cgs[iCell];
+}
+
+double Mesh::getVolume_in_cgs(int iCell) {
+	return cellVolume_cgs[iCell];
 }
 
 double Mesh::getMeanMolecularWeight(int iCell){
@@ -305,80 +318,49 @@ void Mesh::readHeader(H5::H5File& file) {
 }
 
 
-std::vector<std::pair<int, int>> Mesh::readVoronoiIndices(const std::string& filename) {
-    std::ifstream file(filename, std::ios::binary);
-
-    if (!file) {
-        throw std::runtime_error("Cannot open Voronoi mesh file: " + filename);
-    }
-
-    // Get file size
-    file.seekg(0, std::ios::end);
-    size_t fileSize = file.tellg();
-    file.seekg(0, std::ios::beg);
-
-    // Read entire file into buffer
-    std::vector<char> buffer(fileSize);
-    file.read(buffer.data(), fileSize);
-    file.close();
-
-    const char* data = buffer.data();
-    const char* end = data + fileSize;
-
-    // Skip initial offset
-    data += sizeof(int);
-
-    std::vector<std::pair<int, int>> IdPairs;
-
-    while (data + 3 * sizeof(int) <= end) {
-        int faceId      = *reinterpret_cast<const int*>(data);
-        int faceIdOther = *reinterpret_cast<const int*>(data + sizeof(int));
-        int numVertices = *reinterpret_cast<const int*>(data + 2 * sizeof(int));
-        data += 3 * sizeof(int);
-
-        IdPairs.emplace_back(faceId, faceIdOther);
-
-        // Skip vertices
-        data += numVertices * sizeof(int);
-    }
-
-    std::cout << "Collected " << IdPairs.size() << " cell pairs..." << std::endl;
-    return IdPairs;
-}
-
-std::vector<std::vector<int>> Mesh::collectNeighbours(const std::vector<std::pair<int, int>>& IdPairs, std::vector<int>& cellIDs)
-{
+// Reads the Voronoi face list written by Arepo and builds the neighbour list of the cells kept in the region.
+// File layout: one int (skipped), then per face: id, idOther, numVertices, numVertices vertex ints.
+// The file is streamed, so the whole-box face list never has to fit in memory.
+std::vector<std::vector<int>> Mesh::readNeighbourList(const std::string& filename) {
     std::unordered_map<int, int> cellIDToIndex;
-    std::unordered_map<int, std::unordered_set<int>> neighboursMap;
-    std::vector<std::vector<int>> neighbourList;
-
+    cellIDToIndex.reserve(2 * cellIDs.size());
     for (size_t i = 0; i < cellIDs.size(); ++i)
-        cellIDToIndex[cellIDs[i]] = i;
+        cellIDToIndex[cellIDs[i]] = static_cast<int>(i);
 
-    for (const auto& pair : IdPairs) {
-        int cell1 = pair.first;
-        int cell2 = pair.second;
+    std::ifstream file;
+    std::vector<char> streamBuffer(1 << 22);
+    file.rdbuf()->pubsetbuf(streamBuffer.data(), streamBuffer.size());
+    file.open(filename, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("Cannot open Voronoi mesh file: " + filename);
 
-        if (cellIDToIndex.find(cell1) != cellIDToIndex.end() && cellIDToIndex.find(cell2) != cellIDToIndex.end()) {
-            int index1 = cellIDToIndex[cell1];
-            int index2 = cellIDToIndex[cell2];
+    std::vector<std::vector<int>> neighbours(numCells);
+    file.ignore(sizeof(int));
 
-            neighboursMap[index1].insert(index2);
-            neighboursMap[index2].insert(index1);
-        }
+    int64_t nFaces = 0, nKept = 0;
+    int header[3];
+    while (file.read(reinterpret_cast<char*>(header), sizeof(header))) {
+        ++nFaces;
+        file.ignore(static_cast<std::streamsize>(header[2]) * sizeof(int));   // skip vertices
+
+        const auto it1 = cellIDToIndex.find(header[0]);
+        if (it1 == cellIDToIndex.end()) continue;
+        const auto it2 = cellIDToIndex.find(header[1]);
+        if (it2 == cellIDToIndex.end()) continue;
+
+        neighbours[it1->second].push_back(it2->second);
+        neighbours[it2->second].push_back(it1->second);
+        ++nKept;
     }
 
-    for (size_t i = 0; i < cellIDs.size(); ++i) {
-        if (neighboursMap.find(i) != neighboursMap.end()) {
-            neighbourList.push_back(std::vector<int>(neighboursMap[i].begin(), neighboursMap[i].end()));
-        } else {
-            neighbourList.push_back({});
-        }
+    for (auto& list : neighbours) {   // a face can appear more than once
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
     }
 
-    return neighbourList;
+    std::cout << "Collected " << nFaces << " faces, " << nKept << " between cells in the region" << std::endl;
+    return neighbours;
 }
-
 
 double Mesh::squaredDistance(const std::vector<float>& point1, const std::vector<double>& point2) {
     double dist = 0.0;
@@ -389,32 +371,28 @@ double Mesh::squaredDistance(const std::vector<float>& point1, const std::vector
 }
 
 std::vector<int> Mesh::findHostCellID(const std::vector<double>& target, int cellGuess) {
+    // Searches cellGuess and its neighbours, or every cell if cellGuess == -1.
+    // Returns all cells tied (to 1e-10) for the smallest distance.
     std::vector<int> closestCells;
-    std::vector<int> possibleCells;
-    closestCells.reserve(numCells);
-    possibleCells.reserve(numCells);
-
-    if (cellGuess != -1) {
-    	possibleCells.push_back(cellGuess);
-    	for (int neighbour : neighbourList[cellGuess])
-    		possibleCells.push_back(neighbour);
-    }
-    else{
-    	possibleCells.resize(numCells);
-        std::iota(possibleCells.begin(), possibleCells.end(), 0);
-    }
-
     double minDistance = std::numeric_limits<double>::infinity();
 
-    for (int iCell : possibleCells) {
-        double distance = squaredDistance(cellCoordinates[iCell], target);
-
+    auto consider = [&](int iCell) {
+        const double distance = squaredDistance(cellCoordinates[iCell], target);
         if (std::fabs(distance - minDistance) < 1.e-10) {
             closestCells.push_back(iCell);
         } else if (distance < minDistance) {
-            closestCells = {iCell};
+            closestCells.assign(1, iCell);
             minDistance = distance;
         }
+    };
+
+    if (cellGuess != -1) {
+        consider(cellGuess);
+        for (int neighbour : neighbourList[cellGuess])
+            consider(neighbour);
+    } else {
+        for (int iCell = 0; iCell < numCells; ++iCell)
+            consider(iCell);
     }
 
     return closestCells;

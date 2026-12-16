@@ -13,4 +13,4 @@ python tests/stromgren/check.py stromgren tests/stromgren/out_stromgren tests/st
 python tests/stromgren/check.py front     tests/stromgren/out_front
 ```
 
-Expected: the ionised-volume radius stays within ~4% of the analytic Strömgren solution, and the light-limited front stays within about half a cell (~0.4 kpc) of c t. Each run takes a few seconds.
+Expected: the ionised-volume radius stays within ~4% of the analytic Strömgren solution (~3% with `make_stromgren.py ... 60`, i.e. 0.33 kpc cells), and the light-limited front stays within about half a cell (~0.4 kpc) of c t. Each run takes a few seconds.

@@ -9,6 +9,22 @@ HDF5_LIB ?= /usr/lib/x86_64-linux-gnu/hdf5/serial
 HEALPIX_INC ?=
 HEALPIX_LIB ?=
 
+# OpenMP multithreading (set OPENMP=0 to build single-threaded).
+# On macOS, Apple clang needs Homebrew's libomp: brew install libomp
+OPENMP ?= 1
+ifeq ($(OPENMP),1)
+  ifeq ($(shell uname -s),Darwin)
+    LIBOMP ?= $(shell brew --prefix libomp 2>/dev/null)
+    OMP_CFLAGS = -Xpreprocessor -fopenmp -I$(LIBOMP)/include
+    OMP_LIBS   = -L$(LIBOMP)/lib -lomp
+  else
+    OMP_CFLAGS = -fopenmp
+    OMP_LIBS   = -fopenmp
+  endif
+else
+  OMP_CFLAGS = -Wno-unknown-pragmas
+endif
+
 CPPFLAGS += -I$(HDF5_INC) $(if $(HEALPIX_INC),-I$(HEALPIX_INC))
 LDFLAGS  += -L$(HDF5_LIB) $(if $(HEALPIX_LIB),-L$(HEALPIX_LIB))
 LDLIBS   += -lhdf5_cpp -lhdf5 -lchealpix
@@ -20,10 +36,10 @@ TARGET = vorolite
 all: $(TARGET)
 
 $(TARGET): $(OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS) $(OMP_LIBS)
 
 %.o: %.cpp *.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(OMP_CFLAGS) $(CPPFLAGS) -c $< -o $@
 
 clean:
 	rm -f $(OBJS) $(TARGET)

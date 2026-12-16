@@ -38,8 +38,8 @@ Rays::Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, do
 	theta        = std::vector<double>(nRays, 0.0);
 	phi          = std::vector<double>(nRays, 0.0);
 	rayWeight    = std::vector<double>(nRays, 0.0);
-	insideDomain = std::vector<bool>(nRays, true);
-	flagRay      = std::vector<bool>(nRays, false);
+	insideDomain = std::vector<char>(nRays, 1);
+	flagRay      = std::vector<char>(nRays, 0);
 
 	initializeDirections();
 	assignToHealpix(Nside);
@@ -47,8 +47,6 @@ Rays::Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, do
 	rayPosition = std::vector<std::vector<double>>(nRays, std::vector<double>(3, 0.0));
 	initializePositions();
 
-	columnHI          = std::vector<double>(nRays, 0.0);
-	columnDust        = std::vector<double>(nRays, 0.0);
 	distanceTravelled = std::vector<double>(nRays, 0.0);
 	carriedDistance   = std::vector<double>(nRays, 0.0);
 	finalLuminosity   = std::vector<double>(nRays, 0.0);
@@ -163,6 +161,7 @@ int Rays::travelToNextCell(int iCell, int iRay, bool verbose){
 	visitedCells[iRay].push_back(iCell);
 	visitedCellColumn[iRay].push_back(std::max(0.0, segmentEnd - segmentStart) * mesh.getDensity(iCell));
 	visitedCellDistance[iRay].push_back(segmentEnd);
+	#pragma omp atomic
 	mesh.cellVisitsByRay[iCell] += 1;
 
 	updateRayPosition(iRay, distanceToExit);
@@ -310,11 +309,18 @@ void Rays::outputResults(const std::string& ofileName) {
 		return;
 	}
 
+	// HI column out to maxRadius along each ray, for the current ionisation state, in cm^-2
+	const double toCgs = mesh.unitMass / (mesh.unitLength * mesh.unitLength) / mesh.protonMass;
+	std::vector<double> columnHI(nRays, 0.0);
+	for (int i = 0; i < nRays; ++i)
+		for (int64_t k = pathOffset[i]; k < pathOffset[i + 1]; ++k)
+			columnHI[i] += path[k].column * mesh.xHydrogen * (1.0 - mesh.getHIIFraction(path[k].cell)) * toCgs;
+
 	outputFile << std::left
 	           << std::setw(8)  << "Ray"
 	           << std::setw(10) << "Theta"
 	           << std::setw(10) << "Phi"
-	           << std::setw(15) << "Column"
+	           << std::setw(15) << "N_HI[cm^-2]"
 	           << std::setw(15) << "Distance"
 	           << std::setw(6)  << "Flag"
 	           << std::setw(10) << "Target"
@@ -335,80 +341,143 @@ void Rays::outputResults(const std::string& ofileName) {
 	std::cout << "Ray properties have been written to '" << ofileName << "'" << std::endl;
 }
 
-// Photon-conserving transfer along one ray. Luminosity and the light-travel condition are evaluated
-// at the middle of the step.
-void Rays::updateColumnAndFlux(int iRay, double time, double dtime, bool useAverageXH){
-	const double tMid = time + 0.5 * dtime;
-	double Ndot = source.getLuminosity(tMid) * rayWeight[iRay];
-
-	for (size_t i = 0; i < visitedCells[iRay].size(); i++) {
-		if (Ndot <= 0.0 || !hasLightReachedThisCell(visitedCellDistance[iRay][i], tMid)) {
-			Ndot = 0.0;
-			break;
-		}
-
-		const int iCell = visitedCells[iRay][i];
-
-		double xHII = useAverageXH ? mesh.xH_pred[iCell] : mesh.xH_old[iCell];
-		xHII = std::clamp(xHII, 0.0, 1.0);
-
-		const double yHe       = mesh.getHeIIFraction(iCell);
-		const double zHe       = mesh.getHeIIIFraction(iCell);
-		const double neutralHe = 1.0 - yHe - zHe;
-
-		const double dColumnHI   = visitedCellColumn[iRay][i] * mesh.xHydrogen * (1.0 - xHII);
-		const double dColumnHeI  = visitedCellColumn[iRay][i] * mesh.yHelium   * neutralHe;
-		const double dColumnHeII = visitedCellColumn[iRay][i] * mesh.yHelium   * yHe;
-		const double dColumnDust = visitedCellColumn[iRay][i];   // total gas column; dust-to-gas ratio is in the opacity
-
-		const double tauHI   = ionisationCrossSectionHI_inInternalUnits   * dColumnHI;
-		const double tauHeI  = ionisationCrossSectionHeI_inInternalUnits  * dColumnHeI;
-		const double tauHeII = ionisationCrossSectionHeII_inInternalUnits * dColumnHeII;
-		const double tauDust = dustAbsorptionOpacity_inInternalUnits      * dColumnDust;
-
-		const double dtau = tauHI + tauHeI + tauHeII + tauDust;
-		const double fractionAbsorbed = -std::expm1(-dtau);
-		const double Nabs = fractionAbsorbed * Ndot;
-
-		// Absorbed photons are shared between absorbers in proportion to their optical depth.
-		if (dtau > 0.0) {
-			mesh.setPhotonAbsorptionRateHI(iCell,   mesh.getPhotonAbsorptionRateHI(iCell)   + Nabs * tauHI   / dtau);
-			mesh.setPhotonAbsorptionRateHeI(iCell,  mesh.getPhotonAbsorptionRateHeI(iCell)  + Nabs * tauHeI  / dtau);
-			mesh.setPhotonAbsorptionRateHeII(iCell, mesh.getPhotonAbsorptionRateHeII(iCell) + Nabs * tauHeII / dtau);
-		}
-		mesh.cellIncomingPhotonRate[iCell] += Ndot;
-
-		columnHI[iRay]   += dColumnHI;
-		columnDust[iRay] += dColumnDust;
-
-		Ndot -= Nabs;
-	}
-
-	finalLuminosity[iRay] = Ndot;
-}
-
-bool Rays::hasLightReachedThisCell(double totalDistance, double time) const {
-	const double lightTravelDistance_in_cgs = speedOfLight * time * mesh.unitLength / mesh.unitVelocity;
-	return lightTravelDistance_in_cgs >= totalDistance * mesh.unitLength;
-}
-
 void Rays::calculateRays(){
+	// Rays are independent; the only shared write is cellVisitsByRay (atomic).
+	#pragma omp parallel for schedule(dynamic, 64)
 	for (int iRay = 0; iRay < nRays; iRay++) {
 		int iCell = startCell;
 		while (insideDomain[iRay])
 			iCell = travelToNextCell(iCell, iRay, false);
 	}
 
-	const int nFlagged = std::count(flagRay.begin(), flagRay.end(), true);
+	const int nFlagged = std::count(flagRay.begin(), flagRay.end(), 1);
 	if (nFlagged > 0)
 		std::cout << "Warning: " << nFlagged << " of " << nRays
 		          << " rays were flagged (no exit cell, interface ambiguity or overshoot failure)." << std::endl;
+
+	flattenPaths();
+}
+
+void Rays::flattenPaths(){
+	pathOffset.assign(nRays + 1, 0);
+	for (int iRay = 0; iRay < nRays; iRay++)
+		pathOffset[iRay + 1] = pathOffset[iRay] + static_cast<int64_t>(visitedCells[iRay].size());
+	const int64_t nEntries = pathOffset[nRays];
+
+	path.resize(nEntries);
+	#pragma omp parallel for schedule(static)
+	for (int iRay = 0; iRay < nRays; iRay++)
+		for (size_t i = 0; i < visitedCells[iRay].size(); i++)
+			path[pathOffset[iRay] + i] = { visitedCellColumn[iRay][i],
+			                               static_cast<float>(visitedCellDistance[iRay][i]),
+			                               visitedCells[iRay][i] };
+
+	// Free the per-ray lists
+	std::vector<std::vector<int>>().swap(visitedCells);
+	std::vector<std::vector<double>>().swap(visitedCellColumn);
+	std::vector<std::vector<double>>().swap(visitedCellDistance);
+
+	cellOpacity.assign(mesh.numCells, 0.0);
+	cellShareHI.assign(mesh.numCells, 0.0);
+	cellShareHeI.assign(mesh.numCells, 0.0);
+	cellShareHeII.assign(mesh.numCells, 0.0);
+
+	const double mb = nEntries * sizeof(PathEntry) / 1048576.0;
+	std::cout << "Ray paths: " << nEntries << " cell crossings (" << std::fixed << std::setprecision(1)
+	          << static_cast<double>(nEntries) / std::max(nRays, 1) << " per ray, " << mb << " MB)" << std::endl;
+}
+
+// Photon-conserving transfer along every ray, in three passes:
+//   1. per cell: opacity per unit column and how absorptions are shared between HI, HeI, HeII and dust;
+//   2. per ray:  attenuate the photon rate along the path, adding what enters and what is absorbed to
+//                per-thread, per-cell sums (these fit in cache, unlike per-crossing arrays);
+//   3. per cell: add the per-thread sums in thread order.
+// Rays are split statically between threads, so results are reproducible for a given thread count
+// (and differ only at round-off level between thread counts).
+// Luminosity and the light-travel condition are evaluated at the middle of the step.
+// 1 - exp(-tau): a short series for small tau (relative error < tau^4/120 < 1e-14), and 1 - exp(-tau)
+// otherwise (relative error ~1e-16/tau < 1e-13). Both are cheaper than expm1, which dominated the sweep.
+static inline double absorbedFraction(double tau) {
+	if (tau < 1e-3)
+		return tau * (1.0 - tau * (0.5 - tau * (1.0 / 6.0 - tau * (1.0 / 24.0))));
+	return 1.0 - std::exp(-tau);
 }
 
 void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
-	for (int iRay = 0; iRay < nRays; iRay++) {
-		columnHI[iRay]   = 0.;
-		columnDust[iRay] = 0.;
-		updateColumnAndFlux(iRay, time, dtime, useAverageXH);
+	const int numCells = mesh.numCells;
+
+	#pragma omp parallel for schedule(static)
+	for (int c = 0; c < numCells; c++) {
+		const double xHII = std::clamp(useAverageXH ? mesh.xH_pred[c] : mesh.xH_old[c], 0.0, 1.0);
+		const double yHe  = mesh.getHeIIFraction(c);
+		const double zHe  = mesh.getHeIIIFraction(c);
+
+		const double kHI   = ionisationCrossSectionHI_inInternalUnits   * mesh.xHydrogen * (1.0 - xHII);
+		const double kHeI  = ionisationCrossSectionHeI_inInternalUnits  * mesh.yHelium   * (1.0 - yHe - zHe);
+		const double kHeII = ionisationCrossSectionHeII_inInternalUnits * mesh.yHelium   * yHe;
+		const double kDust = dustAbsorptionOpacity_inInternalUnits;    // dust-to-gas ratio is in the opacity
+		const double k     = kHI + kHeI + kHeII + kDust;
+
+		cellOpacity[c]   = k;
+		cellShareHI[c]   = (k > 0.0) ? kHI   / k : 0.0;
+		cellShareHeI[c]  = (k > 0.0) ? kHeI  / k : 0.0;
+		cellShareHeII[c] = (k > 0.0) ? kHeII / k : 0.0;
+	}
+
+	const double tMid = time + 0.5 * dtime;
+	const double luminosity = source.getLuminosity(tMid);
+	const double lightTravelDistance = speedOfLight * tMid / mesh.unitVelocity;   // internal length units
+
+	int nThreads = 1;
+#ifdef _OPENMP
+	nThreads = omp_get_max_threads();
+#endif
+	if (static_cast<int>(threadIncoming.size()) != nThreads) {
+		threadIncoming.assign(nThreads, std::vector<double>(numCells, 0.0));
+		threadAbsorbed.assign(nThreads, std::vector<double>(numCells, 0.0));
+	}
+
+	#pragma omp parallel num_threads(nThreads)
+	{
+		int tid = 0;
+#ifdef _OPENMP
+		tid = omp_get_thread_num();
+#endif
+		std::vector<double>& incoming = threadIncoming[tid];
+		std::vector<double>& absorbed = threadAbsorbed[tid];
+		std::fill(incoming.begin(), incoming.end(), 0.0);
+		std::fill(absorbed.begin(), absorbed.end(), 0.0);
+
+		#pragma omp for schedule(static)
+		for (int iRay = 0; iRay < nRays; iRay++) {
+			double Ndot = luminosity * rayWeight[iRay];
+			const double NdotNegligible = negligibleFraction * Ndot;
+			const int64_t end = pathOffset[iRay + 1];
+			int64_t k = pathOffset[iRay];
+
+			for (; k < end; k++) {
+				const PathEntry& e = path[k];
+				if (Ndot <= NdotNegligible || e.distance > lightTravelDistance)
+					break;
+				const double Nabs = absorbedFraction(cellOpacity[e.cell] * e.column) * Ndot;
+				incoming[e.cell] += Ndot;
+				absorbed[e.cell] += Nabs;
+				Ndot -= Nabs;
+			}
+			finalLuminosity[iRay] = (k < end) ? 0.0 : Ndot;
+		}
+
+		#pragma omp for schedule(static)
+		for (int c = 0; c < numCells; c++) {
+			double inc = 0.0, abs = 0.0;
+			for (int t = 0; t < nThreads; t++) {
+				inc += threadIncoming[t][c];
+				abs += threadAbsorbed[t][c];
+			}
+			mesh.cellIncomingPhotonRate[c] = inc;
+			mesh.setPhotonAbsorptionRateHI(c,   abs * cellShareHI[c]);
+			mesh.setPhotonAbsorptionRateHeI(c,  abs * cellShareHeI[c]);
+			mesh.setPhotonAbsorptionRateHeII(c, abs * cellShareHeII[c]);
+		}
 	}
 }
