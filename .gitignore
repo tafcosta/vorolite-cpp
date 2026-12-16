@@ -83,3 +83,7 @@ vorolite_rt_sub_alt2.slurm
 tests/stromgren/data/
 tests/stromgren/out_*/
 tests/unit/test_linear2x2
+meshcheck
+
+# local run files (parameter files, job scripts) that should not be committed
+local/

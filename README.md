@@ -25,6 +25,8 @@ VoroLite++ is a C++ tool designed for ray tracing on a Voronoi grid. It performs
 2. Compile:
    - `make`
    - If HDF5 or chealpix are not in the default locations, pass them in, e.g. `make HDF5_INC=/path/include HDF5_LIB=/path/lib HEALPIX_INC=... HEALPIX_LIB=...`
+   - If linking fails with undefined `ff...` symbols, your chealpix was built with FITS support: `make HEALPIX_LIBS="-lchealpix -lcfitsio"`.
+   - To check a Voronoi mesh file against its snapshot before a run: `make meshcheck`, then `./meshcheck snapshot.hdf5 mesh_indices.dat [cx cy cz radius]`.
    - OpenMP is on by default. On macOS, Apple clang needs `brew install libomp`; or build single-threaded with `make OPENMP=0`.
 
 3. The executable `vorolite` will be created.

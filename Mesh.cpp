@@ -7,6 +7,7 @@
 
 #include "common_includes.h"
 #include "Mesh.h"
+#include "MeshFile.h"
 
 Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo,
            const std::string& initHIIFile, const TemperatureSettings& temperatureSettings)
@@ -285,7 +286,7 @@ void Mesh::getNumCellsInRegion(){
     std::vector<double> filteredMasses;
     std::vector<double> filteredStarFormationRate;
     std::vector<double> filteredElectronAbundance;
-    std::vector<int> filteredIDs;
+    std::vector<int64_t> filteredIDs;
     std::vector<int> filteredCellIndices;
 	std::vector<float> cellPos;
 
@@ -384,33 +385,43 @@ void Mesh::readHeader(H5::H5File& file) {
 
 
 // Reads the Voronoi face list written by Arepo and builds the neighbour list of the cells kept in the region.
-// File layout: one int (skipped), then per face: id, idOther, numVertices, numVertices vertex ints.
-// The file is streamed, so the whole-box face list never has to fit in memory.
+// The layout (32- or 64-bit IDs) is detected from the start of the file. The file is streamed, so the
+// whole-box face list never has to fit in memory.
 std::vector<std::vector<int>> Mesh::readNeighbourList(const std::string& filename) {
-    std::unordered_map<int, int> cellIDToIndex;
+    std::unordered_map<int64_t, int> cellIDToIndex;
     cellIDToIndex.reserve(2 * cellIDs.size());
     for (size_t i = 0; i < cellIDs.size(); ++i)
         cellIDToIndex[cellIDs[i]] = static_cast<int>(i);
+
+    {
+        std::ifstream test(filename, std::ios::binary);
+        if (!test)
+            throw std::runtime_error("Cannot open Voronoi mesh file: " + filename);
+    }
+    const FaceFileLayout layout = detectFaceFileLayout(filename);
+    std::cout << "Voronoi mesh file " << filename << ": " << layout.headerBytes << "-byte header, "
+              << 8 * layout.idBytes << "-bit cell IDs" << std::endl;
 
     std::ifstream file;
     std::vector<char> streamBuffer(1 << 22);
     file.rdbuf()->pubsetbuf(streamBuffer.data(), streamBuffer.size());
     file.open(filename, std::ios::binary);
-    if (!file)
-        throw std::runtime_error("Cannot open Voronoi mesh file: " + filename);
+    file.ignore(layout.headerBytes);
 
     std::vector<std::vector<int>> neighbours(numCells);
-    file.ignore(sizeof(int));
-
     int64_t nFaces = 0, nKept = 0;
-    int header[3];
-    while (file.read(reinterpret_cast<char*>(header), sizeof(header))) {
-        ++nFaces;
-        file.ignore(static_cast<std::streamsize>(header[2]) * sizeof(int));   // skip vertices
+    char header[20];
+    const std::streamsize headerSize = 2 * layout.idBytes + 4;
 
-        const auto it1 = cellIDToIndex.find(header[0]);
+    while (file.read(header, headerSize)) {
+        ++nFaces;
+        int32_t nv;
+        std::memcpy(&nv, header + 2 * layout.idBytes, 4);
+        file.ignore(static_cast<std::streamsize>(nv) * sizeof(int32_t));   // skip vertices
+
+        const auto it1 = cellIDToIndex.find(readId(header, layout.idBytes));
         if (it1 == cellIDToIndex.end()) continue;
-        const auto it2 = cellIDToIndex.find(header[1]);
+        const auto it2 = cellIDToIndex.find(readId(header + layout.idBytes, layout.idBytes));
         if (it2 == cellIDToIndex.end()) continue;
 
         neighbours[it1->second].push_back(it2->second);
@@ -418,12 +429,21 @@ std::vector<std::vector<int>> Mesh::readNeighbourList(const std::string& filenam
         ++nKept;
     }
 
+    int fewNeighbours = 0;
     for (auto& list : neighbours) {   // a face can appear more than once
         std::sort(list.begin(), list.end());
         list.erase(std::unique(list.begin(), list.end()), list.end());
+        if (list.size() < 4)
+            ++fewNeighbours;
     }
 
     std::cout << "Collected " << nFaces << " faces, " << nKept << " between cells in the region" << std::endl;
+    if (nKept == 0)
+        throw std::runtime_error("No faces in " + filename + " connect cells of the snapshot region: "
+                                 "is it the mesh file for this snapshot?");
+    if (fewNeighbours > 0.01 * numCells)
+        std::cout << "Warning: " << fewNeighbours << " of " << numCells << " cells have fewer than 4 neighbours. "
+                  << "The mesh file may not belong to this snapshot." << std::endl;
     return neighbours;
 }
 
@@ -512,8 +532,8 @@ void Mesh::appendIDs(H5::H5File& file) {
     hsize_t numElements;
     space.getSimpleExtentDims(&numElements);
 
-    std::vector<int> buffer(numElements);
-    dataset.read(buffer.data(), H5::PredType::NATIVE_INT);
+    std::vector<int64_t> buffer(numElements);
+    dataset.read(buffer.data(), H5::PredType::NATIVE_INT64);   // HDF5 converts 32-bit or unsigned IDs
     cellIDs.insert(cellIDs.end(), buffer.begin(), buffer.end());
 }
 
@@ -575,6 +595,13 @@ void Mesh::appendElectronAbundance(H5::H5File& file) {
 }
 
 void Mesh::appendStarFormationRate(H5::H5File& file) {
+    if (H5Lexists(file.getId(), "/PartType0/StarFormationRate", H5P_DEFAULT) <= 0) {
+        hsize_t n = 0;
+        file.openDataSet("/PartType0/Density").getSpace().getSimpleExtentDims(&n);
+        cellStarFormationRate.insert(cellStarFormationRate.end(), n, 0.0);
+        std::cout << "Snapshot has no StarFormationRate: treating all cells as non-star-forming" << std::endl;
+        return;
+    }
     H5::DataSet dataset = file.openDataSet("/PartType0/StarFormationRate");
     H5::DataSpace space = dataset.getSpace();
 

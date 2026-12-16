@@ -115,7 +115,7 @@ public:
 
 private:
 	std::vector<int> cellIndices;
-	std::vector<int> cellIDs;
+	std::vector<int64_t> cellIDs;   // ParticleIDs (read as 64-bit; snapshots may store 32- or 64-bit IDs)
     std::vector<double> cellMass;
     std::vector<double> cellDensity;
 
