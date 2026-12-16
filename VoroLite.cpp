@@ -25,6 +25,7 @@ struct RunParameters {
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
 
 	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
+	TemperatureSettings temperature;
 };
 
 RunParameters parseRayParamFile(const std::string& fileName);
@@ -87,7 +88,7 @@ int main(int argc, char* argv[]) {
 			             "(cross-sections come from the spectrum)." << std::endl;
 
 		tMesh.begin();
-		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile);
+		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile, par.temperature);
 
 		// Mesh converts maxRadius and the source position to physical internal units
 		std::unique_ptr<Source> source;
@@ -281,6 +282,10 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "spectralIndex")        par.spectrum.spectralIndex = std::stod(value);
 		else if (key == "blackbodyTemperature") par.spectrum.blackbodyTemperature = std::stod(value);
 		else if (key == "spectrumFile")         par.spectrum.spectrumFile = value;
+		else if (key == "temperatureMode")        par.temperature.mode = value;
+		else if (key == "constantTemperature")    par.temperature.constantTemperature = std::stod(value);
+		else if (key == "starFormingTemperature") par.temperature.starFormingTemperature = std::stod(value);
+		else if (key == "meanMolecularWeight")    par.temperature.meanMolecularWeight = std::stod(value);
 		else
 			std::cerr << "Warning: unknown parameter '" << key << "' in " << fileName << " (ignored)" << std::endl;
 	}

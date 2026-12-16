@@ -52,6 +52,10 @@ outputDirectory = /path/to/output/
 # initHIIFile = /path/to/initial_HII.txt
 # lightcurveFile = /path/to/lightcurve.txt
 
+# Optional: how cell temperatures are set (default: fixed from the snapshot)
+# temperatureMode = snapshot
+# starFormingTemperature = 1e4
+
 # Optional: multi-frequency transfer with hydrogen and helium (replaces the cross-sections above)
 # frequencyGroups = 13.598, 24.587, 54.418, 1000
 # spectrum = powerlaw
@@ -73,6 +77,12 @@ outputDirectory = /path/to/output/
 - `outputDirectory`: Directory for the output files.
 - `initHIIFile` (optional): Initial HII fractions, one line per cell: `ParticleID  snapIndex  xHII`. These also act as a floor (e.g. a UV background).
 - `lightcurveFile` (optional): Two columns, time (code units) and photon rate (photons/s); comma or space separated, `#` comments allowed. When set, it replaces `lumTotal` with a linearly interpolated light curve.
+- `temperatureMode` (optional): how cell temperatures are set. They are not evolved by the radiation.
+  - `snapshot` (default): computed once from the snapshot internal energy, with the mean molecular weight from the snapshot's `ElectronAbundance` (mu = 4 / (1 + 3X + 4X n_e/n_H), as in Arepo), then held fixed. If the snapshot has no `ElectronAbundance`, `meanMolecularWeight` is used (default: neutral gas, 1.22).
+  - `constant`: `constantTemperature` K in every cell (default 1e4).
+  - `currentMu`: recomputed from the internal energy with the current ionisation state. This was the behaviour before December 2026; with fixed internal energy, gas cools as it ionises (by about 2x for full H ionisation), so it is kept only for comparison.
+- `starFormingTemperature` (optional): temperature of cells with SFR > 0 in modes `snapshot` and `currentMu` (default 1e4 K).
+- `meanMolecularWeight` (optional): mean molecular weight for mode `snapshot` when the snapshot has no `ElectronAbundance`.
 - `frequencyGroups` (optional): Group edges in eV, increasing; N edges give N-1 groups (at most 32). Put edges at the ionisation thresholds (13.598, 24.587, 54.418 eV); a warning is printed if a group straddles one. `lumTotal` (or the light curve) is then the total ionising photon rate over all groups.
 - `spectrum`: Source spectrum used to split photons between groups and to average the cross-sections: `powerlaw` (default), `blackbody` or `file`. The shape is fixed in time; a light curve scales its normalisation.
 - `spectralIndex`: For `powerlaw`, alpha in L_nu ∝ nu^-alpha (default 1.5).
@@ -96,4 +106,4 @@ outputDirectory = /path/to/output/
 - Frequency groups: photons are split between groups according to the spectrum, and each group uses photon-weighted mean cross-sections from the Verner et al. (1996) fits. The groups and their cross-sections are printed at start-up. Dust opacity is the same in every group. Without `frequencyGroups`, a single grey group with the given cross-sections is used.
 - Hydrogen and helium (HI/HII, HeI/HeII/HeIII) are evolved with a predictor-corrector scheme: an RT pass with the old state gives the state averaged over the step, and a second RT pass with that state gives the final update. Over a step the electron density and photoionisation rates are held fixed, which makes the network linear, so it is solved exactly (scalar relaxation for hydrogen, a 2x2 matrix exponential for helium).
 - Rates: case B recombination for HII, HeII and HeIII (Hui & Gnedin 1997), HeII dielectronic recombination and collisional ionisation (Cen 1992). Recombination photons are not followed (on-the-spot approximation). Helium starts neutral; only hydrogen has an initial/floor file (`initHIIFile`).
-- Star-forming cells are assigned 10^4 K; other cells take their temperature from the snapshot internal energy and the current mean molecular weight.
+- Temperatures are fixed for the run (see `temperatureMode`); the start-up log reports how they were set and their range. There is no photoheating or cooling.

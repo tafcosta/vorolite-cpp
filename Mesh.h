@@ -10,9 +10,21 @@
 
 #include "common_includes.h"
 
+// How cell temperatures are set. They are not evolved by the radiation.
+struct TemperatureSettings {
+	// snapshot:  from the snapshot internal energy and its electron abundance, computed once (default)
+	// constant:  constantTemperature in every cell
+	// currentMu: internal energy with the current ionisation state (old behaviour: ionised gas cools)
+	std::string mode = "snapshot";
+	double constantTemperature = 1e4;       // K, for mode = constant
+	double starFormingTemperature = 1e4;    // K, for cells with SFR > 0 (modes snapshot and currentMu)
+	double meanMolecularWeight = 0.0;       // used if the snapshot has no ElectronAbundance; 0 = neutral gas
+};
+
 class Mesh {
 public:
-	Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo, const std::string& initHIIFile);
+	Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo,
+	     const std::string& initHIIFile, const TemperatureSettings& temperatureSettings = TemperatureSettings());
 	virtual ~Mesh();
 
 	const double boltzmannConstant = 1.380649e-16;
@@ -39,6 +51,10 @@ public:
     std::vector<double> cellIncomingPhotonRate;
 	std::vector<double> cellSpecificInternalEnergy;
 	std::vector<double> cellStarFormationRate;
+	std::vector<double> cellElectronAbundance;   // n_e / n_H from the snapshot, if present
+	bool hasElectronAbundance = false;
+
+	TemperatureSettings temperatureSettings;
     std::vector<std::vector<float>> cellVelocities;
     std::vector<std::vector<float>> cellCoordinates;
 
@@ -97,6 +113,8 @@ private:
     std::vector<double> cellHeIIFraction;
     std::vector<double> cellHeIIIFraction;
 
+    std::vector<double> cellTemperature;   // K, fixed for the run (empty in mode currentMu)
+
     std::vector<double> cellHNumberDensity_cgs;
     std::vector<double> cellHeNumberDensity_cgs;
     std::vector<double> cellVolume_cgs;
@@ -112,6 +130,8 @@ private:
     void appendCoordinates(H5::H5File& file);
     void appendVelocities(H5::H5File& file);
 	void appendStarFormationRate(H5::H5File& file);
+	void appendElectronAbundance(H5::H5File& file);
+	void setTemperatures();
     void readHeader(H5::H5File& file);
 
 	std::vector<std::vector<int>> readNeighbourList(const std::string& filename);

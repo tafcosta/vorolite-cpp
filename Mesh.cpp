@@ -8,7 +8,10 @@
 #include "common_includes.h"
 #include "Mesh.h"
 
-Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo, const std::string& initHIIFile) : cosmo(cosmo), maxRadius(maxRadius), sourcePosition(sourcePosition), fileMeshIndices(fileMeshIndices), snapshot(snapshot) {
+Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo,
+           const std::string& initHIIFile, const TemperatureSettings& temperatureSettings)
+	: cosmo(cosmo), maxRadius(maxRadius), sourcePosition(sourcePosition), temperatureSettings(temperatureSettings),
+	  fileMeshIndices(fileMeshIndices), snapshot(snapshot) {
 
     readSnapshot(snapshot);
 
@@ -104,7 +107,58 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
 		cellVolume_cgs[iCell]          = cellMass[iCell] / cellDensity[iCell] * unitLength * unitLength * unitLength;
 	}
 
+	setTemperatures();
+
 	neighbourList = readNeighbourList(fileMeshIndices);
+}
+
+void Mesh::setTemperatures() {
+	const TemperatureSettings& ts = temperatureSettings;
+	if (ts.mode != "snapshot" && ts.mode != "constant" && ts.mode != "currentMu")
+		throw std::runtime_error("Unknown temperatureMode '" + ts.mode + "' (use snapshot, constant or currentMu)");
+
+	if (ts.mode == "currentMu") {
+		std::cout << "Temperature: internal energy with the current ionisation state (ionised gas cools as it ionises); "
+		          << "star-forming cells at " << ts.starFormingTemperature << " K" << std::endl;
+		return;
+	}
+
+	cellTemperature.resize(numCells);
+
+	if (ts.mode == "constant") {
+		std::fill(cellTemperature.begin(), cellTemperature.end(), ts.constantTemperature);
+		std::cout << "Temperature: constant " << ts.constantTemperature << " K in every cell" << std::endl;
+		return;
+	}
+
+	// mode == snapshot: mu from the snapshot's electron abundance (as in Arepo), or a given / neutral value
+	const double muNeutral = 4.0 / (1.0 + 3.0 * xHydrogen);
+	const double muFallback = (ts.meanMolecularWeight > 0.0) ? ts.meanMolecularWeight : muNeutral;
+	const double uToT = unitVelocity * unitVelocity * (adiabaticIndex - 1.0) * protonMass / boltzmannConstant;
+
+	int nStarForming = 0;
+	for (int iCell = 0; iCell < numCells; ++iCell) {
+		if (cellStarFormationRate[iCell] > 0.0) {
+			cellTemperature[iCell] = ts.starFormingTemperature;
+			++nStarForming;
+			continue;
+		}
+		const double mu = hasElectronAbundance
+		                ? 4.0 / (1.0 + 3.0 * xHydrogen + 4.0 * xHydrogen * cellElectronAbundance[iCell])
+		                : muFallback;
+		cellTemperature[iCell] = cellSpecificInternalEnergy[iCell] * uToT * mu;
+	}
+
+	std::vector<double> sorted(cellTemperature);
+	std::sort(sorted.begin(), sorted.end());
+	std::cout << "Temperature: fixed from the snapshot internal energy, "
+	          << (hasElectronAbundance ? std::string("mean molecular weight from ElectronAbundance")
+	                                   : "mean molecular weight " + std::to_string(muFallback)
+	                                     + (ts.meanMolecularWeight > 0.0 ? " (given)" : " (neutral; snapshot has no ElectronAbundance)"))
+	          << "; " << nStarForming << " star-forming cells at " << ts.starFormingTemperature << " K" << std::endl;
+	if (!sorted.empty())
+		std::cout << "  T [K]: min " << sorted.front() << ", median " << sorted[sorted.size() / 2]
+		          << ", max " << sorted.back() << std::endl;
 }
 
 double Mesh::getMass(int iCell){
@@ -145,16 +199,14 @@ double Mesh::getMeanMolecularWeight(int iCell){
 }
 
 double Mesh::getTemperature_in_K(int iCell){
-    double SFR = getStarFormationRate(iCell);
+    if (!cellTemperature.empty())
+        return cellTemperature[iCell];
 
-    double temperature = 0.;
-    if (SFR > 0.0) {
-        temperature = 1.e4; // Assume 1e4 K for star-forming cells
-    }
-	else {
-        temperature = getSpecificInternalEnergy(iCell) * unitVelocity * unitVelocity * (adiabaticIndex - 1.0) * getMeanMolecularWeight(iCell) * protonMass / boltzmannConstant;
-    }
-    return temperature;
+    // mode currentMu: recomputed from the current ionisation state
+    if (getStarFormationRate(iCell) > 0.0)
+        return temperatureSettings.starFormingTemperature;
+    return getSpecificInternalEnergy(iCell) * unitVelocity * unitVelocity * (adiabaticIndex - 1.0)
+         * getMeanMolecularWeight(iCell) * protonMass / boltzmannConstant;
 }
 
 double Mesh::getIncomingPhotonRate(int iCell){
@@ -228,6 +280,7 @@ void Mesh::getNumCellsInRegion(){
     std::vector<double> filteredSpecificInternalEnergy;
     std::vector<double> filteredMasses;
     std::vector<double> filteredStarFormationRate;
+    std::vector<double> filteredElectronAbundance;
     std::vector<int> filteredIDs;
     std::vector<int> filteredCellIndices;
 	std::vector<float> cellPos;
@@ -248,6 +301,8 @@ void Mesh::getNumCellsInRegion(){
             filteredSpecificInternalEnergy.push_back(cellSpecificInternalEnergy[iCell]);
             filteredMasses.push_back(cellMass[iCell]);
             filteredStarFormationRate.push_back(cellStarFormationRate[iCell]);
+            if (hasElectronAbundance)
+                filteredElectronAbundance.push_back(cellElectronAbundance[iCell]);
             filteredIDs.push_back(cellIDs[iCell]);
             filteredCellIndices.push_back(cellIndices[iCell]);
 		}
@@ -261,6 +316,7 @@ void Mesh::getNumCellsInRegion(){
     cellIndices = std::move(filteredCellIndices);
     cellMass = std::move(filteredMasses);
     cellStarFormationRate = std::move(filteredStarFormationRate);
+    cellElectronAbundance = std::move(filteredElectronAbundance);
 
     numCells = cellDensity.size();
 
@@ -297,6 +353,7 @@ void Mesh::readSnapshot(const std::string& snapshotFile) {
         appendCoordinates(file);
         appendVelocities(file);
         appendStarFormationRate(file);
+        appendElectronAbundance(file);
 
         numCells = cellDensity.size();
         cellIndices.resize(numCells);
@@ -492,6 +549,25 @@ void Mesh::appendVelocities(H5::H5File& file) {
         }
         cellVelocities.push_back(std::move(row));
     }
+}
+
+// Optional: Arepo writes ElectronAbundance (n_e / n_H) when cooling is on.
+void Mesh::appendElectronAbundance(H5::H5File& file) {
+    if (H5Lexists(file.getId(), "/PartType0", H5P_DEFAULT) <= 0 ||
+        H5Lexists(file.getId(), "/PartType0/ElectronAbundance", H5P_DEFAULT) <= 0) {
+        hasElectronAbundance = false;
+        return;
+    }
+    H5::DataSet dataset = file.openDataSet("/PartType0/ElectronAbundance");
+    H5::DataSpace space = dataset.getSpace();
+
+    hsize_t numElements;
+    space.getSimpleExtentDims(&numElements);
+
+    std::vector<double> buffer(numElements);
+    dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
+    cellElectronAbundance.insert(cellElectronAbundance.end(), buffer.begin(), buffer.end());
+    hasElectronAbundance = true;
 }
 
 void Mesh::appendStarFormationRate(H5::H5File& file) {
