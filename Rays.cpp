@@ -26,6 +26,13 @@ Rays::Rays(const std::vector<FrequencyGroup>& groups, double dustAbsorptionOpaci
 	}
 	dustAbsorptionOpacity_inInternalUnits = dustAbsorptionOpacity * perMassToInternal;
 
+	const double eV = 1.602176634e-12;
+	for (const auto& g : groups) {
+		excessEnergy_erg.push_back(g.excessEnergyHI   * eV);
+		excessEnergy_erg.push_back(g.excessEnergyHeI  * eV);
+		excessEnergy_erg.push_back(g.excessEnergyHeII * eV);
+	}
+
 	sourcePosition = source.getPosition();
 	startCell = mesh.findHostCellID(sourcePosition, -1)[0];
 	std::cout << "Source host cell ID = " << startCell << std::endl;
@@ -490,16 +497,19 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 			for (int t = 0; t < nThreads; t++)
 				inc += threadIncoming[t][c];
 
-			double absHI = 0.0, absHeI = 0.0, absHeII = 0.0;
+			double absHI = 0.0, absHeI = 0.0, absHeII = 0.0, heating = 0.0;
 			for (int g = 0; g < G; g++) {
 				const size_t cg = static_cast<size_t>(c) * G + g;
 				double abs = 0.0;
 				for (int t = 0; t < nThreads; t++)
 					abs += threadAbsorbed[t][cg];
-				absHI   += abs * cellShare[cg * 3 + 0];
-				absHeI  += abs * cellShare[cg * 3 + 1];
-				absHeII += abs * cellShare[cg * 3 + 2];
+				const double aHI = abs * cellShare[cg * 3 + 0], aHeI = abs * cellShare[cg * 3 + 1], aHeII = abs * cellShare[cg * 3 + 2];
+				absHI   += aHI;
+				absHeI  += aHeI;
+				absHeII += aHeII;
+				heating += aHI * excessEnergy_erg[3 * g] + aHeI * excessEnergy_erg[3 * g + 1] + aHeII * excessEnergy_erg[3 * g + 2];
 			}
+			mesh.cellPhotoheatingRate[c] = heating;
 
 			mesh.cellIncomingPhotonRate[c] = inc;
 			mesh.setPhotonAbsorptionRateHI(c,   absHI);

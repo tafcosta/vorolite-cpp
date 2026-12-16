@@ -40,6 +40,18 @@ public:
 	void predictIonisation(double dtime);   // step-averaged state, from rates of the first RT pass
 	void evolveIonisation(double dtime);    // end-of-step state, from rates of the second RT pass
 
+	// Sets the initial H and He ionisation state (see TemperatureSettings::initialIonisation)
+	void initialiseIonisation();
+
+	// Thermal evolution (photoheating minus primordial cooling), used when thermalEvolution is on
+	void initialiseThermal();               // internal energy from the initial temperature; background heating
+	void evolveTemperature(double dtime);   // implicit energy update over the step, after evolveIonisation
+
+	// Primordial cooling rate [erg cm^-3 s^-1] of a cell for a given ionisation state and temperature
+	// (positive = cooling; Compton off the CMB can be negative)
+	double getCoolingRate(int iCell, double x, double y, double z, double T);
+	double getMeanMolecularWeight(double x, double y, double z) const;
+
 	// Total recombination rates [1/s] over all cells, for the current state (diagnostics)
 	struct RecombinationTotals { double HII, HeII, HeIII; };
 	RecombinationTotals getRecombinationTotals();

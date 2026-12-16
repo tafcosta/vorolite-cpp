@@ -45,14 +45,14 @@ if mode == "stromgren":
     trec = 1 / (alphaB * nH)
     print(f"{'t [Myr]':>8} {'R_ion':>7} {'R_analytic':>10} {'ratio':>6}")
     for fn in outputs(d):
-        a = np.loadtxt(fn); t = a[0, -1] * tunit
+        a = np.loadtxt(fn); t = a[0, 8] * tunit   # column 8 = time (code units)
         Rion = (3 / (4 * np.pi) * np.sum(a[:, 4] * vol[a[:, 0].astype(int)])) ** (1 / 3)
         Ran = Rs * (1 - np.exp(-t / trec)) ** (1 / 3)
         print(f"{t/yr/1e6:8.1f} {Rion:7.3f} {Ran:10.3f} {Rion/Ran:6.3f}")
 elif mode == "front":
     print(f"{'t [yr]':>8} {'c t [kpc]':>9} {'r_max(x>0.5)':>12} {'ratio':>6}")
     for fn in outputs(d):
-        a = np.loadtxt(fn); t = a[0, -1] * tunit
+        a = np.loadtxt(fn); t = a[0, 8] * tunit   # column 8 = time (code units)
         r = np.linalg.norm(a[:, 1:4] - src, axis=1)
         rmax = r[a[:, 4] > 0.5].max() if (a[:, 4] > 0.5).any() else 0.0
         print(f"{t/yr:8.0f} {c*t/kpc:9.2f} {rmax:12.2f} {rmax/(c*t/kpc):6.2f}")

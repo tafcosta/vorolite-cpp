@@ -94,9 +94,11 @@ double Spectrum::crossSectionHeI(double E)  { return verner(fitHeI, E); }
 double Spectrum::crossSectionHeII(double E) { return verner(fitHeII, E); }
 
 std::vector<FrequencyGroup> Spectrum::buildGroups(const SpectrumSettings& s,
-                                                  double greySigmaHI, double greySigmaHeI, double greySigmaHeII) {
+                                                  double greySigmaHI, double greySigmaHeI, double greySigmaHeII,
+                                                  double greyExcessEnergy) {
 	if (s.groupEdges.empty())
-		return { { 0.0, 0.0, 1.0, greySigmaHI, greySigmaHeI, greySigmaHeII } };
+		return { { 0.0, 0.0, 1.0, greySigmaHI, greySigmaHeI, greySigmaHeII,
+		           greyExcessEnergy, greyExcessEnergy, greyExcessEnergy } };
 
 	if (s.groupEdges.size() < 2)
 		throw std::runtime_error("frequencyGroups needs at least two edges (eV)");
@@ -117,13 +119,18 @@ std::vector<FrequencyGroup> Spectrum::buildGroups(const SpectrumSettings& s,
 		const double dlnE = std::log(E1 / E0) / nPerGroup;
 
 		double N = 0.0, NsHI = 0.0, NsHeI = 0.0, NsHeII = 0.0;
+		double NsEHI = 0.0, NsEHeI = 0.0, NsEHeII = 0.0;   // sigma-weighted excess energy, for photoheating
 		for (int i = 0; i < nPerGroup; i++) {
 			const double E = E0 * std::exp((i + 0.5) * dlnE);
 			const double w = dlnE * E * spectrum.dNdE(E);   // dN = E dN/dE dlnE
 			N      += w;
-			NsHI   += w * crossSectionHI(E);
-			NsHeI  += w * crossSectionHeI(E);
-			NsHeII += w * crossSectionHeII(E);
+			const double sHI = crossSectionHI(E), sHeI = crossSectionHeI(E), sHeII = crossSectionHeII(E);
+			NsHI    += w * sHI;
+			NsHeI   += w * sHeI;
+			NsHeII  += w * sHeII;
+			NsEHI   += w * sHI   * (E - thresholdHI);
+			NsEHeI  += w * sHeI  * (E - thresholdHeI);
+			NsEHeII += w * sHeII * (E - thresholdHeII);
 		}
 
 		for (double th : { thresholdHI, thresholdHeI, thresholdHeII })
@@ -131,7 +138,11 @@ std::vector<FrequencyGroup> Spectrum::buildGroups(const SpectrumSettings& s,
 				std::cout << "Warning: group " << g << " (" << E0 << " - " << E1 << " eV) contains the " << th
 				          << " eV threshold; consider putting a group edge there." << std::endl;
 
-		groups.push_back({ E0, E1, N, (N > 0) ? NsHI / N : 0.0, (N > 0) ? NsHeI / N : 0.0, (N > 0) ? NsHeII / N : 0.0 });
+		// Excess energy per absorption is weighted by sigma * photons (absorption-weighted), as appropriate
+		// for the energy deposited by the photons a species actually absorbs.
+		groups.push_back({ E0, E1, N, (N > 0) ? NsHI / N : 0.0, (N > 0) ? NsHeI / N : 0.0, (N > 0) ? NsHeII / N : 0.0,
+		                   (NsHI > 0) ? NsEHI / NsHI : 0.0, (NsHeI > 0) ? NsEHeI / NsHeI : 0.0,
+		                   (NsHeII > 0) ? NsEHeII / NsHeII : 0.0 });
 		totalPhotons += N;
 	}
 
@@ -146,7 +157,8 @@ std::vector<FrequencyGroup> Spectrum::buildGroups(const SpectrumSettings& s,
 void Spectrum::printGroups(const std::vector<FrequencyGroup>& groups) {
 	if (groups.size() == 1 && groups[0].Emax == 0.0) {
 		std::cout << "Single grey frequency group: sigma_HI = " << groups[0].sigmaHI << ", sigma_HeI = "
-		          << groups[0].sigmaHeI << ", sigma_HeII = " << groups[0].sigmaHeII << " cm^2" << std::endl;
+		          << groups[0].sigmaHeI << ", sigma_HeII = " << groups[0].sigmaHeII << " cm^2, heating per absorption "
+		          << groups[0].excessEnergyHI << " eV" << std::endl;
 		return;
 	}
 	std::cout << "Frequency groups (photon-weighted cross-sections in cm^2):" << std::endl;
@@ -154,6 +166,8 @@ void Spectrum::printGroups(const std::vector<FrequencyGroup>& groups) {
 	for (size_t g = 0; g < groups.size(); g++)
 		std::cout << "  group " << g << ": " << groups[g].Emin << " - " << groups[g].Emax << " eV, photon fraction "
 		          << groups[g].photonFraction << ", sigma_HI " << groups[g].sigmaHI << ", sigma_HeI "
-		          << groups[g].sigmaHeI << ", sigma_HeII " << groups[g].sigmaHeII << std::endl;
+		          << groups[g].sigmaHeI << ", sigma_HeII " << groups[g].sigmaHeII << std::endl
+		          << "           heating per absorption [eV]: HI " << groups[g].excessEnergyHI << ", HeI "
+		          << groups[g].excessEnergyHeI << ", HeII " << groups[g].excessEnergyHeII << std::endl;
 	std::cout << std::defaultfloat;
 }

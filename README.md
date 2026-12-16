@@ -56,6 +56,9 @@ outputDirectory = /path/to/output/
 # temperatureMode = snapshot
 # starFormingTemperature = 1e4
 
+# Optional: evolve temperatures with photoheating and primordial cooling
+# thermalEvolution = true
+
 # Optional: multi-frequency transfer with hydrogen and helium (replaces the cross-sections above)
 # frequencyGroups = 13.598, 24.587, 54.418, 1000
 # spectrum = powerlaw
@@ -81,6 +84,11 @@ outputDirectory = /path/to/output/
   - `snapshot` (default): computed once from the snapshot internal energy, with the mean molecular weight from the snapshot's `ElectronAbundance` (mu = 4 / (1 + 3X + 4X n_e/n_H), as in Arepo), then held fixed. If the snapshot has no `ElectronAbundance`, `meanMolecularWeight` is used (default: neutral gas, 1.22).
   - `constant`: `constantTemperature` K in every cell (default 1e4).
   - `currentMu`: recomputed from the internal energy with the current ionisation state. This was the behaviour before December 2026; with fixed internal energy, gas cools as it ionises (by about 2x for full H ionisation), so it is kept only for comparison.
+- `thermalEvolution` (optional, default false): evolve each cell's internal energy with photoheating and primordial H/He cooling. `temperatureMode` (`snapshot` or `constant`) then sets only the initial temperature. Star-forming cells stay at `starFormingTemperature`.
+- `coolingBaseline` (optional, default true): with thermal evolution, add each cell's initial cooling rate as a constant background heating term. This stands in for heating already present in the simulation (e.g. a UV background), so gas the source never reaches keeps its snapshot temperature. Set to false for pure cooling.
+- `initialIonisation` (optional): `neutral` (hydrogen at 1e-10 or `initHIIFile`, helium neutral) or `cie` (collisional ionisation equilibrium at each cell's initial temperature, never below `initHIIFile`). Default: `cie` with thermal evolution, `neutral` without. Use `cie` for hot gas: starting hot gas neutral makes it radiate spuriously while it ionises.
+- `minimumTemperature` (optional, default 10 K): temperature floor with thermal evolution.
+- `greyExcessEnergy` (optional): heating per absorption in eV for a single grey group (with frequency groups this comes from the spectrum).
 - `starFormingTemperature` (optional): temperature of cells with SFR > 0 in modes `snapshot` and `currentMu` (default 1e4 K).
 - `meanMolecularWeight` (optional): mean molecular weight for mode `snapshot` when the snapshot has no `ElectronAbundance`.
 - `frequencyGroups` (optional): Group edges in eV, increasing; N edges give N-1 groups (at most 32). Put edges at the ionisation thresholds (13.598, 24.587, 54.418 eV); a warning is printed if a group straddles one. `lumTotal` (or the light curve) is then the total ionising photon rate over all groups.
@@ -95,7 +103,7 @@ outputDirectory = /path/to/output/
 
 3. **Output**: At each output the log also prints a photon budget: the source photon rate, photons absorbed by HI, HeI and HeII, photons escaping at `maxRadius`, the remainder (dust, photons still in transit behind the light front, empty HEALPix pixels), and total recombination rates. In ionisation equilibrium, photoionisations of HI, HeI and HeII balance HII, HeII and HeIII recombinations respectively.
 
-   Each `HIIfraction_NNN.txt` has one line per cell with the columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate (1/s), time (code units). `rays_output_000.txt` lists, for each ray, its direction, initial HI column out to `maxRadius` (cm^-2), distance travelled, a flag for problematic rays and the cell it was aimed at.
+   Each `HIIfraction_NNN.txt` has one line per cell with the columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate (1/s), time (code units), temperature (K). `rays_output_000.txt` lists, for each ray, its direction, initial HI column out to `maxRadius` (cm^-2), distance travelled, a flag for problematic rays and the cell it was aimed at.
 
 ## Method notes
 
@@ -106,4 +114,5 @@ outputDirectory = /path/to/output/
 - Frequency groups: photons are split between groups according to the spectrum, and each group uses photon-weighted mean cross-sections from the Verner et al. (1996) fits. The groups and their cross-sections are printed at start-up. Dust opacity is the same in every group. Without `frequencyGroups`, a single grey group with the given cross-sections is used.
 - Hydrogen and helium (HI/HII, HeI/HeII/HeIII) are evolved with a predictor-corrector scheme: an RT pass with the old state gives the state averaged over the step, and a second RT pass with that state gives the final update. Over a step the electron density and photoionisation rates are held fixed, which makes the network linear, so it is solved exactly (scalar relaxation for hydrogen, a 2x2 matrix exponential for helium).
 - Rates: case B recombination for HII, HeII and HeIII (Hui & Gnedin 1997), HeII dielectronic recombination and collisional ionisation (Cen 1992). Recombination photons are not followed (on-the-spot approximation). Helium starts neutral; only hydrogen has an initial/floor file (`initHIIFile`).
-- Temperatures are fixed for the run (see `temperatureMode`); the start-up log reports how they were set and their range. There is no photoheating or cooling.
+- Temperatures are fixed for the run (see `temperatureMode`) unless `thermalEvolution` is on; the start-up log reports how they were set and their range.
+- Thermal evolution: photoheating uses the mean photon energy above threshold per absorption for each group and absorber (from the spectrum). Cooling includes collisional ionisation and excitation, recombination, HeII dielectronic recombination and bremsstrahlung for H and He (Cen 1992; Katz, Weinberg & Hernquist 1996), tabulated in temperature, plus Compton cooling off the CMB in cosmological runs. Metal-line cooling is not included. Each step, after the ionisation update, the internal energy is advanced with a backward-Euler (implicit) solve using the step-averaged ionisation state, which is stable for any step and relaxes to thermal equilibrium over long steps. The temperature then follows from the energy and the current mean molecular weight. Gas does not move, so heated gas cannot expand.

@@ -19,6 +19,16 @@ struct TemperatureSettings {
 	double constantTemperature = 1e4;       // K, for mode = constant
 	double starFormingTemperature = 1e4;    // K, for cells with SFR > 0 (modes snapshot and currentMu)
 	double meanMolecularWeight = 0.0;       // used if the snapshot has no ElectronAbundance; 0 = neutral gas
+
+	// Thermal evolution (photoheating and primordial cooling); the modes above then set the initial temperature
+	bool thermalEvolution = false;
+	bool coolingBaseline = true;            // add each cell's initial cooling rate as constant background heating
+	double minimumTemperature = 10.0;       // K
+
+	// Initial ionisation state: "neutral" (H at 1e-10 or initHIIFile, He neutral) or "cie" (collisional
+	// ionisation equilibrium at each cell's initial temperature, never below initHIIFile).
+	// Empty = cie with thermal evolution, neutral without (the behaviour of earlier versions).
+	std::string initialIonisation;
 };
 
 class Mesh {
@@ -49,6 +59,7 @@ public:
     std::vector<int> cellVisitsByRay;
 
     std::vector<double> cellIncomingPhotonRate;
+    std::vector<double> cellPhotoheatingRate;   // erg/s deposited by photoionisation in the last RT pass
 	std::vector<double> cellSpecificInternalEnergy;
 	std::vector<double> cellStarFormationRate;
 	std::vector<double> cellElectronAbundance;   // n_e / n_H from the snapshot, if present
@@ -113,7 +124,17 @@ private:
     std::vector<double> cellHeIIFraction;
     std::vector<double> cellHeIIIFraction;
 
-    std::vector<double> cellTemperature;   // K, fixed for the run (empty in mode currentMu)
+    std::vector<double> cellTemperature;   // K (empty in mode currentMu); evolves if thermalEvolution is on
+
+public:
+    // Thermal evolution state (cgs), used only when thermalEvolution is on
+    std::vector<double> cellInternalEnergy_cgs;   // erg/g
+    std::vector<double> cellBackgroundHeating;    // erg/cm^3/s
+    void setTemperature_in_K(int iCell, double T) { cellTemperature[iCell] = T; }
+    double getDensity_in_cgs(int iCell) { return cellDensity[iCell] * unitMass / (unitLength * unitLength * unitLength); }
+    double getRedshift() const { return cosmo ? 1.0 / scaleFactor - 1.0 : 0.0; }
+
+private:
 
     std::vector<double> cellHNumberDensity_cgs;
     std::vector<double> cellHeNumberDensity_cgs;

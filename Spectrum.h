@@ -17,6 +17,9 @@ struct FrequencyGroup {
 	double sigmaHI;           // photon-weighted mean cross-sections, cm^2
 	double sigmaHeI;
 	double sigmaHeII;
+	double excessEnergyHI;    // mean photon energy above threshold per absorption, eV (sets photoheating)
+	double excessEnergyHeI;
+	double excessEnergyHeII;
 };
 
 struct SpectrumSettings {
@@ -40,8 +43,10 @@ namespace Spectrum {
 
 	// Builds the groups from the settings. With no group edges, returns one grey group carrying all
 	// photons with the given cross-sections (the behaviour of single-frequency runs).
+	// greyExcessEnergy (eV) is the heating per absorption used for the grey group.
 	std::vector<FrequencyGroup> buildGroups(const SpectrumSettings& settings,
-	                                        double greySigmaHI, double greySigmaHeI, double greySigmaHeII);
+	                                        double greySigmaHI, double greySigmaHeI, double greySigmaHeII,
+	                                        double greyExcessEnergy = 0.0);
 
 	void printGroups(const std::vector<FrequencyGroup>& groups);
 }

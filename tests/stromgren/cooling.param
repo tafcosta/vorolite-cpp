@@ -1,0 +1,14 @@
+# Cooling: 1e6 K gas at n_H = 0.01 with no radiation, starting in collisional ionisation equilibrium.
+cosmo = false
+nOutputs = 20
+maxRadius = 7.5
+sourceLocation = 10.0, 10.0, 10.0
+lumTotal = 0
+HIionisationCrossSection = 6.3e-18
+timeMax  = 0.3
+dtime    = 0.0005
+thermalEvolution = true
+coolingBaseline = false
+meshFile = tests/stromgren/data/tess.dat
+snapFile = tests/stromgren/data/snap_hot.hdf5
+outputDirectory = tests/stromgren/out_cooling/

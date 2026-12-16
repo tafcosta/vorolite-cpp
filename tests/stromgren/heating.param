@@ -1,0 +1,16 @@
+# Photoheating: 1e5 K blackbody (three groups) into 100 K neutral gas, with thermal evolution.
+cosmo = false
+nOutputs = 10
+maxRadius = 7.5
+sourceLocation = 10.0, 10.0, 10.0
+lumTotal = 5e48
+timeMax  = 0.5
+dtime    = 0.001
+Nside = 4
+frequencyGroups = 13.598, 24.587, 54.418, 1000
+spectrum = blackbody
+blackbodyTemperature = 1e5
+thermalEvolution = true
+meshFile = tests/stromgren/data/tess.dat
+snapFile = tests/stromgren/data/snap_T100.hdf5
+outputDirectory = tests/stromgren/out_heating/

@@ -75,6 +75,7 @@ protected:
 	std::vector<std::vector<double>> threadAbsorbed;   // per-thread sums over rays: [cell * nGroups + group]
 	std::vector<double> cellOpacity;     // optical depth per unit column: [cell * nGroups + group]
 	std::vector<double> cellShare;       // share of absorptions taken by HI, HeI, HeII: [(cell * nGroups + group) * 3 + absorber]
+	std::vector<double> excessEnergy_erg;   // heating per absorption: [group * 3 + absorber], erg
 
 	int startCell;
 	std::vector<int> rayTargetCell;

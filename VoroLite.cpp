@@ -21,6 +21,7 @@ struct RunParameters {
 	double timeMax  = 0.0;
 	double dtime    = 1.e-9;
 	int64_t Nside   = 4;
+	double greyExcessEnergy = 0.0;   // eV deposited per absorption in grey mode (thermal evolution)
 
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
 
@@ -76,11 +77,15 @@ int main(int argc, char* argv[]) {
 	std::cout << "Running with " << omp_get_max_threads() << " OpenMP threads" << std::endl;
 #endif
 
-	PhaseTimer tMesh, tSetup, tRT, tChem, tOutput;
+	PhaseTimer tMesh, tSetup, tRT, tChem, tThermal, tOutput;
 
 	try {
 		const std::vector<FrequencyGroup> groups = Spectrum::buildGroups(par.spectrum, par.HIionisationCrossSection,
-		                                                                 par.HeIionisationCrossSection, par.HeIIionisationCrossSection);
+		                                                                 par.HeIionisationCrossSection, par.HeIIionisationCrossSection,
+		                                                                 par.greyExcessEnergy);
+		if (par.temperature.thermalEvolution && par.spectrum.groupEdges.empty() && par.greyExcessEnergy <= 0.0)
+			std::cout << "Warning: thermalEvolution with a grey group but greyExcessEnergy = 0: there is no photoheating, "
+			             "only cooling. Set greyExcessEnergy (eV per absorption) or use frequencyGroups." << std::endl;
 		Spectrum::printGroups(groups);
 		if (!par.spectrum.groupEdges.empty() && (par.HIionisationCrossSection > 0.0 || par.HeIionisationCrossSection > 0.0
 		                                         || par.HeIIionisationCrossSection > 0.0))
@@ -101,6 +106,8 @@ int main(int argc, char* argv[]) {
 
 		Rays rays(groups, par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
 		Photochemistry photochemistry(mesh);
+		photochemistry.initialiseIonisation();
+		photochemistry.initialiseThermal();
 
 		writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(0) + ".txt", mesh, 0.0);
 
@@ -140,6 +147,10 @@ int main(int argc, char* argv[]) {
 			photochemistry.evolveIonisation(par.dtime);
 			tChem.end();
 
+			tThermal.begin();
+			photochemistry.evolveTemperature(par.dtime);
+			tThermal.end();
+
 			const double newTime = (step + 1) * par.dtime;
 			if (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12)) {
 				// Skip output slots that a large dtime jumped over, so outputs stay aligned with time
@@ -160,13 +171,13 @@ int main(int argc, char* argv[]) {
 
 	std::cout << std::fixed << std::setprecision(2)
 	          << "Timing [s]: read+mesh " << tMesh.seconds << ", ray set-up " << tSetup.seconds
-	          << ", transfer " << tRT.seconds << ", ionisation " << tChem.seconds
+	          << ", transfer " << tRT.seconds << ", ionisation " << tChem.seconds << ", thermal " << tThermal.seconds
 	          << ", output " << tOutput.seconds << std::endl;
 
 	return 0;
 }
 
-// Columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate [1/s], time [code units]
+// Columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate [1/s], time [code units], temperature [K]
 void writeIonisationState(const std::string& fileName, Mesh& mesh, double time) {
 	std::ofstream outFile(fileName);
 	if (!outFile.is_open()) {
@@ -183,7 +194,8 @@ void writeIonisationState(const std::string& fileName, Mesh& mesh, double time) 
 		        << mesh.getHeIIFraction(iCell) << " "
 		        << mesh.getHeIIIFraction(iCell) << " "
 		        << mesh.cellIncomingPhotonRate[iCell] << " "
-		        << time << "\n";
+		        << time << " "
+		        << mesh.getTemperature_in_K(iCell) << "\n";
 	}
 }
 
@@ -206,6 +218,12 @@ void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, d
 	          << ", rest (dust, in transit, empty pixels) " << luminosity - absHI - absHeI - absHeII - escaped << "\n"
 	          << "  recombinations/s: HII " << rec.HII << ", HeII " << rec.HeII << ", HeIII " << rec.HeIII
 	          << std::defaultfloat << std::endl;
+}
+
+static bool parseBool(const std::string& key, const std::string& value) {
+	if (value == "true" || value == "1")  return true;
+	if (value == "false" || value == "0") return false;
+	throw std::runtime_error("Invalid value for " + key + ": " + value + " (use true or false)");
 }
 
 static std::vector<double> parseList(const std::string& value) {
@@ -286,6 +304,11 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "constantTemperature")    par.temperature.constantTemperature = std::stod(value);
 		else if (key == "starFormingTemperature") par.temperature.starFormingTemperature = std::stod(value);
 		else if (key == "meanMolecularWeight")    par.temperature.meanMolecularWeight = std::stod(value);
+		else if (key == "thermalEvolution")       par.temperature.thermalEvolution = parseBool(key, value);
+		else if (key == "coolingBaseline")        par.temperature.coolingBaseline = parseBool(key, value);
+		else if (key == "minimumTemperature")     par.temperature.minimumTemperature = std::stod(value);
+		else if (key == "greyExcessEnergy")       par.greyExcessEnergy = std::stod(value);
+		else if (key == "initialIonisation")      par.temperature.initialIonisation = value;
 		else
 			std::cerr << "Warning: unknown parameter '" << key << "' in " << fileName << " (ignored)" << std::endl;
 	}

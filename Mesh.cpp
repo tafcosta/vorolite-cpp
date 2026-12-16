@@ -33,6 +33,7 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
 
 	cellVisitsByRay.resize(numCells, 0);
     cellIncomingPhotonRate.resize(numCells, 0.0);
+    cellPhotoheatingRate.resize(numCells, 0.0);
 
     cellPhotonAbsorptionRateHI.resize(numCells, 0.0);
     cellPhotonAbsorptionRateHeI.resize(numCells, 0.0);
@@ -116,6 +117,9 @@ void Mesh::setTemperatures() {
 	const TemperatureSettings& ts = temperatureSettings;
 	if (ts.mode != "snapshot" && ts.mode != "constant" && ts.mode != "currentMu")
 		throw std::runtime_error("Unknown temperatureMode '" + ts.mode + "' (use snapshot, constant or currentMu)");
+
+	if (ts.thermalEvolution && ts.mode == "currentMu")
+		throw std::runtime_error("thermalEvolution needs temperatureMode = snapshot or constant (for the initial temperature)");
 
 	if (ts.mode == "currentMu") {
 		std::cout << "Temperature: internal energy with the current ionisation state (ionised gas cools as it ionises); "
