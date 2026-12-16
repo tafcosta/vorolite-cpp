@@ -10,30 +10,24 @@
 
 #include <algorithm>
 #include <cassert>
-#include <random>
+#include <cctype>
 #include <cmath>
-#include <chrono>
-#include <H5Cpp.h>
-#include <fstream>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <memory>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
-#include <cctype>
-#include <limits>
-#include <iomanip>
-#include <vector>
-#include <utility>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <iomanip>
-#include <numeric>
-#include "chealpix.h"
+#include <utility>
+#include <vector>
 
-
-
-// extern "C" {
-//   #include "chealpix.h"
-// }
+#include <H5Cpp.h>
+#include "chealpix.h"   // has its own extern "C" guards
 
 #endif /* COMMON_INCLUDES_H_ */

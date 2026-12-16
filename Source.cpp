@@ -11,7 +11,7 @@ Source::Source(std::vector<double> sourcePosition, double lumTotal): sourcePosit
 
 }
 
-double Source::getLuminosity(double time) {
+double Source::getLuminosity(double /*time*/) {
 	return sourceLuminosity;
 }
 

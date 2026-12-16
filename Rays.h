@@ -13,23 +13,26 @@
 
 class Rays {
 public:
-	Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, double ionisationCrossSectionHeII, double maxRadius, int64_t Nside, Mesh& mesh, Source& source);
-	virtual ~Rays();
+	Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, double ionisationCrossSectionHeII,
+	     double dustAbsorptionOpacity, double maxRadius, int64_t Nside, Mesh& mesh, Source& source);
+	virtual ~Rays() = default;
 
-	bool timeDependent = false;
+	Mesh& mesh;
+	Source& source;
 
 	double ionisationCrossSectionHI;
 	double ionisationCrossSectionHeI;
 	double ionisationCrossSectionHeII;
+	double dustAbsorptionOpacity;      // cm^2 per gram of gas (dust-to-gas ratio folded in)
 
 	double ionisationCrossSectionHI_inInternalUnits;
 	double ionisationCrossSectionHeI_inInternalUnits;
 	double ionisationCrossSectionHeII_inInternalUnits;
-
-	double dustAbsorptionOpacity;
 	double dustAbsorptionOpacity_inInternalUnits;
+
 	double maxRadius;
 	int64_t Nside;
+	int nRays;
 
 	std::vector<double> sourcePosition;
 	std::vector<double> phi, theta;
@@ -44,49 +47,41 @@ public:
 	std::vector<double> distanceTravelled;
 	std::vector<double> finalLuminosity;
 
-	std::vector<std::vector<double>> visitedCellColumn;
-	std::vector<std::vector<double>> visitedCellDistance;
-
-	std::vector<std::vector<int>> visitedCells;
+	// One entry per cell crossed by a ray, all three vectors share the same index:
+	std::vector<std::vector<int>>    visitedCells;         // cell index
+	std::vector<std::vector<double>> visitedCellColumn;    // path length * density inside that cell
+	std::vector<std::vector<double>> visitedCellDistance;  // distance from the source to where the ray leaves that cell
 
 	std::vector<bool> insideDomain;
 	std::vector<bool> flagRay;
 
-	int nRays;
-	Mesh& mesh;
-	Source& source;
-
-	const double speedOfLight = 2.99792458e10;
-	double speedOfLightInternal = speedOfLight/mesh.unitVelocity;
+	static constexpr double speedOfLight = 2.99792458e10;  // cm/s
 
 	void calculateRays();
 	void doRadiativeTransfer(double time, double dtime, bool useAverageXH);
-	void outputResults(std::string& ofileName);
+	void outputResults(const std::string& ofileName);
 
 protected:
 	int startCell;
-	int travelToNextCell(int iCell, int iRay, bool verbose);
 	std::vector<int> rayTargetCell;
+	std::vector<double> carriedDistance;   // length already travelled inside the current cell (overshoot past the last face)
 
-	void assignToHealpix(int64_t healpixNside);
+	int  travelToNextCell(int iCell, int iRay, bool verbose);
 	void updateRayPosition(int iRay, double distance);
 	void updateColumnAndFlux(int iRay, double time, double dtime, bool useAverageXH);
-	int findExitCellAndSetDistance(int iCell, int iRay, int& exitCell, double& distanceToExit, bool verbose);
-	int modifyExitCellIfOnInterface(int iCell, int iRay, int exitCell, double distanceToExit, bool verbose);
-	bool updateRayAndIsMaxReached(int iCell, int iRay, double& distanceToExit);
-	double getOvershootDistance(int exitCell, int iRay, double distanceToExit, bool verbose);
-	double distanceSquared(std::vector<float>& a, std::vector<float>& b);
-	int hasLightReachedThisCell(double totalDistance, double time);
+	int  findExitCellAndSetDistance(int iCell, int iRay, int& exitCell, double& distanceToExit, bool verbose);
+	int  modifyExitCellIfOnInterface(int iCell, int iRay, int exitCell, double distanceToExit, bool verbose);
+	double getOvershootDistance(int exitCell, int iRay, bool verbose);
+	bool hasLightReachedThisCell(double totalDistance, double time) const;
 
 private:
-    void initializeDirections();
-    void initializePositions();
+	void setNumRays();
+	void initializeDirections();
+	void initializePositions();
+	void assignToHealpix(int64_t healpixNside);
 
-    void setNumRays();
-    bool warningIssued;
-
-    double minTolerance = 1.e-7;
-    int maxnIter = 100;
+	double minTolerance = 1.e-7;
+	int maxnIter = 100;
 };
 
 #endif /* RAYS_H_ */

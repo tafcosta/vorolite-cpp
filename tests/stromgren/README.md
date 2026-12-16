@@ -1,0 +1,16 @@
+# Strömgren-sphere and light-front tests
+
+A small synthetic Arepo-like snapshot (uniform hydrogen, jittered 22^3 lattice, real Voronoi faces) with checks against analytic solutions. Run from the repository root:
+
+```sh
+pip install numpy scipy h5py
+mkdir -p tests/stromgren/data tests/stromgren/out_stromgren tests/stromgren/out_front
+python tests/stromgren/make_stromgren.py tests/stromgren/data
+make
+./vorolite tests/stromgren/stromgren.param > tests/stromgren/out_stromgren/log.txt
+./vorolite tests/stromgren/front.param     > tests/stromgren/out_front/log.txt
+python tests/stromgren/check.py stromgren tests/stromgren/out_stromgren tests/stromgren/data/snap.hdf5
+python tests/stromgren/check.py front     tests/stromgren/out_front
+```
+
+Expected: the ionised-volume radius stays within ~4% of the analytic Strömgren solution, and the light-limited front stays within about half a cell (~0.4 kpc) of c t. Each run takes a few seconds.

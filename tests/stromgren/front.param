@@ -1,0 +1,13 @@
+# Light-limited I-front: 1e55 photons/s, so the front should track c t.
+cosmo = false
+nOutputs = 6
+HIionisationCrossSection = 6.3e-18
+maxRadius = 7.5
+sourceLocation = 10.0, 10.0, 10.0
+lumTotal = 1e55
+timeMax  = 2.4e-5
+dtime    = 1e-7
+Nside = 4
+meshFile = tests/stromgren/data/tess.dat
+snapFile = tests/stromgren/data/snap.hdf5
+outputDirectory = tests/stromgren/out_front/

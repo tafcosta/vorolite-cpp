@@ -37,10 +37,7 @@ public:
     std::vector<int> cellVisitsByRay;
 
     std::vector<double> cellIncomingPhotonRate;
-	std::vector<double> cellElectronFraction;
-	std::vector<double> cellXH;
 	std::vector<double> cellSpecificInternalEnergy;
-	std::vector<double> cellMetallicity;
 	std::vector<double> cellStarFormationRate;
     std::vector<std::vector<float>> cellVelocities;
     std::vector<std::vector<float>> cellCoordinates;
@@ -50,13 +47,8 @@ public:
 
 	std::vector<std::vector<int>> neighbourList;
 	std::vector<int> findHostCellID(const std::vector<double>& target, int cellGuess);
-	bool checkIfExitCellNeighboursCurrentCell(int iCell, int exitCell);
 
 	double getDistanceToCell(const std::vector<double>& target, int cellIndex);
-	double getDistanceBetweenCells(int iCell, int jCell);
-
-	double getFluxOfRayInCell(int iRay, int iCell);
-	void setFluxOfRayInCell(int iRay, int iCell, double newValue);
 
 	double getHIIFraction_init(int iCell);
 	double getHIIFraction(int iCell);
@@ -69,10 +61,7 @@ public:
 	double getHeNumberDensity_in_cgs(int iCell);
 	std::vector<float> getCoordinates(int iCell);
 
-	double getElectronNumberDensity_in_cgs(int iCell);
 	double getMeanMolecularWeight(int iCell);
-	double getMetallicityInSolar(int iCell);
-	double getSelfShieldingCorrection(int iCell);
 	double getSpecificInternalEnergy(int iCell);
 	double getStarFormationRate(int iCell);
 	double getTemperature_in_K(int iCell);
@@ -93,8 +82,6 @@ public:
 	void setHeIIIFraction(int iCell, double newValue);
 
     void resetPhotons();
-    void resizeFluxOfRayInCell(int iRay, int numVisitedCells);
-	void doSelfShieldingCorrection();
 
 private:
 	std::vector<int> cellIndices;
@@ -111,8 +98,6 @@ private:
     std::vector<double> cellPhotonAbsorptionRateHeI;
     std::vector<double> cellPhotonAbsorptionRateHeII;
 
-    std::vector<std::vector<double>> fluxOfRayInCell;
-
     void appendDensity(H5::H5File& file);
     void appendSpecificInternalEnergy(H5::H5File& file);
     void appendMass(H5::H5File& file);
@@ -120,19 +105,14 @@ private:
     void appendCoordinates(H5::H5File& file);
     void appendVelocities(H5::H5File& file);
 	void appendStarFormationRate(H5::H5File& file);
-	void appendElectronFraction(H5::H5File& file);
-	void appendXH(H5::H5File& file);
-    void appendMetallicity(H5::H5File& file);
     void readHeader(H5::H5File& file);
-    std::vector<std::string> getSnapshotFiles(const std::string& snapshotBase);
 
 	std::vector<std::vector<int> > collectNeighbours(const std::vector<std::pair<int, int>>& IdPairs, std::vector<int>& cellIDs);
 	std::vector<int> getCellIDs(const std::vector<std::pair<int, int>>& IdPairs);
 	std::vector<std::pair<int, int>> readVoronoiIndices(const std::string& filename);
 
 	void getNumCellsInRegion();
-	void saveVoronoiIndices(const std::string& filename, const std::vector<std::pair<int, int>>& IdPairs);
-	void readSnapshot(const std::string& snapshot);
+	void readSnapshot(const std::string& snapshotFile);
 	double squaredDistance(const std::vector<float>& point1, const std::vector<double>& point2);
 
 protected:

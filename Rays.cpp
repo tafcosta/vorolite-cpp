@@ -10,27 +10,36 @@
 #include "Mesh.h"
 
 Rays::Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, double ionisationCrossSectionHeII,
-		double maxRadius, int64_t Nside, Mesh& mesh, Source& source) :
-		ionisationCrossSectionHI(ionisationCrossSectionHI), ionisationCrossSectionHeI(ionisationCrossSectionHeI), ionisationCrossSectionHeII(ionisationCrossSectionHeII), maxRadius(maxRadius), Nside(Nside), mesh(mesh), source(source) {
-
-	ionisationCrossSectionHI_inInternalUnits   = ionisationCrossSectionHI / mesh.protonMass * mesh.unitMass / mesh.unitLength / mesh.unitLength;
-	ionisationCrossSectionHeI_inInternalUnits  = ionisationCrossSectionHeI / 4.0 / mesh.protonMass * mesh.unitMass / mesh.unitLength / mesh.unitLength;
-	ionisationCrossSectionHeII_inInternalUnits = ionisationCrossSectionHeII / 4.0/ mesh.protonMass * mesh.unitMass / mesh.unitLength / mesh.unitLength;
-	dustAbsorptionOpacity_inInternalUnits      = dustAbsorptionOpacity  * mesh.unitMass / mesh.unitLength / mesh.unitLength;
+           double dustAbsorptionOpacity, double maxRadius, int64_t Nside, Mesh& mesh, Source& source)
+	: mesh(mesh), source(source),
+	  ionisationCrossSectionHI(ionisationCrossSectionHI),
+	  ionisationCrossSectionHeI(ionisationCrossSectionHeI),
+	  ionisationCrossSectionHeII(ionisationCrossSectionHeII),
+	  dustAbsorptionOpacity(dustAbsorptionOpacity),
+	  maxRadius(maxRadius), Nside(Nside)
+{
+	// Cross-sections per unit gas mass, in internal units, so that tau = sigma_int * (density * length)_int
+	const double perMassToInternal = mesh.unitMass / (mesh.unitLength * mesh.unitLength);
+	ionisationCrossSectionHI_inInternalUnits   = ionisationCrossSectionHI   / mesh.protonMass         * perMassToInternal;
+	ionisationCrossSectionHeI_inInternalUnits  = ionisationCrossSectionHeI  / (4.0 * mesh.protonMass) * perMassToInternal;
+	ionisationCrossSectionHeII_inInternalUnits = ionisationCrossSectionHeII / (4.0 * mesh.protonMass) * perMassToInternal;
+	dustAbsorptionOpacity_inInternalUnits      = dustAbsorptionOpacity                                * perMassToInternal;
 
 	sourcePosition = source.getPosition();
 	startCell = mesh.findHostCellID(sourcePosition, -1)[0];
 	std::cout << "Source host cell ID = " << startCell << std::endl;
 
 	setNumRays();
-	rayTargetCell = std::vector<int> (nRays);
-    for (int iRay = 0; iRay < nRays; ++iRay)
-    	rayTargetCell[iRay] = iRay;
+	rayTargetCell = std::vector<int>(nRays);
+	for (int iRay = 0; iRay < nRays; ++iRay)
+		rayTargetCell[iRay] = iRay;
 
 	rayDirection = std::vector<std::vector<double>>(nRays, std::vector<double>(3, 0.0));
 	theta        = std::vector<double>(nRays, 0.0);
 	phi          = std::vector<double>(nRays, 0.0);
 	rayWeight    = std::vector<double>(nRays, 0.0);
+	insideDomain = std::vector<bool>(nRays, true);
+	flagRay      = std::vector<bool>(nRays, false);
 
 	initializeDirections();
 	assignToHealpix(Nside);
@@ -41,485 +50,365 @@ Rays::Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, do
 	columnHI          = std::vector<double>(nRays, 0.0);
 	columnDust        = std::vector<double>(nRays, 0.0);
 	distanceTravelled = std::vector<double>(nRays, 0.0);
+	carriedDistance   = std::vector<double>(nRays, 0.0);
 	finalLuminosity   = std::vector<double>(nRays, 0.0);
-	insideDomain      = std::vector<bool>(nRays, true);
-	flagRay           = std::vector<bool>(nRays, false);
 
 	visitedCellColumn   = std::vector<std::vector<double>>(nRays);
 	visitedCellDistance = std::vector<std::vector<double>>(nRays);
 	visitedCells        = std::vector<std::vector<int>>(nRays);
-
 }
 
 void Rays::setNumRays(){
 	nRays = mesh.numCells;
 }
 
-
+// One ray per cell, aimed from the centre of the source's host cell at that cell's centre.
+// The host cell itself gets no ray (it would have no direction), and it is skipped from here on.
 void Rays::initializeDirections() {
-	std::vector<float> cellPos;
-    double xDistance, yDistance, zDistance;
-    double rDistance;
+	const std::vector<float>& origin = mesh.cellCoordinates[startCell];
 
-    for (int iRay = 0; iRay < nRays; ++iRay) {
+	for (int iRay = 0; iRay < nRays; ++iRay) {
+		if (rayTargetCell[iRay] == startCell) {
+			insideDomain[iRay] = false;
+			continue;
+		}
 
-    	cellPos   = mesh.cellCoordinates[iRay];
+		const std::vector<float>& cellPos = mesh.cellCoordinates[rayTargetCell[iRay]];
+		const double dx = cellPos[0] - origin[0];
+		const double dy = cellPos[1] - origin[1];
+		const double dz = cellPos[2] - origin[2];
+		const double r  = std::sqrt(dx*dx + dy*dy + dz*dz);
 
-    	if(rayTargetCell[iRay] != startCell){
-    		xDistance = cellPos[0] - mesh.cellCoordinates[startCell][0];
-    		yDistance = cellPos[1] - mesh.cellCoordinates[startCell][1];
-    		zDistance = cellPos[2] - mesh.cellCoordinates[startCell][2];
-    	}
-    	else
-    	{
-    		xDistance = cellPos[0] - sourcePosition[0];
-    		yDistance = cellPos[1] - sourcePosition[1];
-    		zDistance = cellPos[2] - sourcePosition[2];
-    	}
-
-    	rDistance = std::sqrt(xDistance*xDistance + yDistance*yDistance + zDistance*zDistance);
-
-    	if(rDistance > 0.){
-    		rayDirection[iRay][0] = xDistance / rDistance;
-    		rayDirection[iRay][1] = yDistance / rDistance;
-    		rayDirection[iRay][2] = zDistance / rDistance;
-
-    		phi[iRay]   = std::atan2(yDistance, xDistance);
-    		theta[iRay] = std::acos(zDistance / rDistance);
-    	}
-    }
+		if (r > 0.) {
+			rayDirection[iRay] = {dx / r, dy / r, dz / r};
+			phi[iRay]   = std::atan2(dy, dx);
+			theta[iRay] = std::acos(dz / r);
+		} else {
+			insideDomain[iRay] = false;   // coincident cell centres: no meaningful direction
+		}
+	}
 }
 
+// Each HEALPix pixel carries an equal share of the luminosity, split evenly between the rays inside it.
 void Rays::assignToHealpix(int64_t healpixNside) {
-	int64_t nPix = nside2npix(healpixNside);
+	const int64_t nPix = nside2npix(healpixNside);
 	std::vector<int> raysPerPixel(nPix, 0);
+	std::vector<int64_t> rayToPixel(nRays, -1);
 
-	std::vector<int64_t> rayToPixel(nRays);
 	for (int i = 0; i < nRays; ++i) {
+		if (!insideDomain[i])
+			continue;
 		long iPix;
 		ang2pix_ring(healpixNside, theta[i], phi[i], &iPix);
-
 		rayToPixel[i] = static_cast<int64_t>(iPix);
 		raysPerPixel[iPix]++;
 	}
 
-	const double omegaPix = 4.0 * M_PI / static_cast<double>(nPix);
+	const double pixelWeight = 1.0 / static_cast<double>(nPix);
+	for (int i = 0; i < nRays; ++i)
+		rayWeight[i] = (rayToPixel[i] < 0) ? 0.0 : pixelWeight / raysPerPixel[rayToPixel[i]];
 
-	for (int i = 0; i < nRays; ++i) {
-		int64_t iPix = rayToPixel[i];
-		rayWeight[i] = 1./raysPerPixel[iPix] * omegaPix / (4.0 * M_PI) ;
-	}
-
-	double rayWeightTotal = 0.;
-	for (int i = 0; i < nRays; ++i) {
-		rayWeightTotal += rayWeight[i];
-	}
-
-	if (rayWeightTotal > 1 + 1.e-10 || rayWeightTotal < 1 - 1.e-10)
-		std::cout << "Total ray weights do not add up to " << rayWeightTotal << "! There is a problem with the source." << std::endl;
+	const int64_t emptyPixels = std::count(raysPerPixel.begin(), raysPerPixel.end(), 0);
+	if (emptyPixels > 0)
+		std::cout << "Warning: " << emptyPixels << " of " << nPix << " HEALPix pixels (Nside = " << healpixNside
+		          << ") contain no rays, so " << 100.0 * emptyPixels / nPix
+		          << "% of the source luminosity is not propagated. Lower Nside or use more cells." << std::endl;
 }
 
 void Rays::initializePositions() {
-    for (int iRay = 0; iRay < nRays; ++iRay)
-        for (int i = 0; i < 3; ++i)
-        	rayPosition[iRay][i] = 	mesh.cellCoordinates[startCell][i];
+	for (int iRay = 0; iRay < nRays; ++iRay)
+		for (int i = 0; i < 3; ++i)
+			rayPosition[iRay][i] = mesh.cellCoordinates[startCell][i];
 
-    std::cout << "Source Position changed to = " << mesh.cellCoordinates[startCell][0] << " " << mesh.cellCoordinates[startCell][1] << " " << mesh.cellCoordinates[startCell][2] << std::endl;
+	std::cout << "Source position moved to the centre of its host cell: " << mesh.cellCoordinates[startCell][0] << " "
+	          << mesh.cellCoordinates[startCell][1] << " " << mesh.cellCoordinates[startCell][2] << std::endl;
 }
 
+// Moves the ray through iCell and just into the next cell. Records one entry (cell, column, distance at exit)
+// per crossed cell, and stops the ray exactly at maxRadius. Returns the next cell, or -1 once the ray is done.
 int Rays::travelToNextCell(int iCell, int iRay, bool verbose){
-	 double distanceToExit = std::numeric_limits<double>::max();
-	 double overshoot = 0.;
-	 int exitCell     = -1;
+	double distanceToExit = std::numeric_limits<double>::max();
+	int exitCell = -1;
 
-	 if(verbose){
-		 std::vector<float> cellPos = mesh.cellCoordinates[iCell];
-		 double distanceBetRayAndCell = sqrt((cellPos[0] - rayPosition[iRay][0]) * (cellPos[0] - rayPosition[iRay][0]) + (cellPos[1] - rayPosition[iRay][1]) * (cellPos[1] - rayPosition[iRay][1]) + (cellPos[2] - rayPosition[iRay][2]) * (cellPos[2] - rayPosition[iRay][2]));
-	 
-		 std::cout << "Host Index = " << iCell << " Host Cell Position = " << cellPos[0] << ", " << cellPos[1] << ", " << cellPos[2] << " Distance from Ray to Cell (before update) = " << distanceBetRayAndCell << "\n";
-	 }
-
-	 exitCell =  findExitCellAndSetDistance(iCell, iRay, exitCell, distanceToExit, verbose);
-	 exitCell = modifyExitCellIfOnInterface(iCell, iRay, exitCell, distanceToExit, verbose);
-
-	 if (distanceToExit < 1e-10)
-	     std::cerr << "Warning: distanceToExit = " << distanceToExit
-	               << ". You seem to have ended up on an edge; how did you do that?!" << std::endl;
-
-	 if(exitCell == -1){
-	     std::cerr << "No exit cell found. You need a larger domain buffer size." << std::endl;
-		 insideDomain[iRay] = false;
-	 }
-
-	 if(insideDomain[iRay]){
-
-		 if(updateRayAndIsMaxReached(iCell, iRay, distanceToExit))
-			 insideDomain[iRay] = false;
-
-		 visitedCellColumn[iRay].push_back(distanceToExit * mesh.getDensity(iCell));
-		 visitedCells[iRay].push_back(iCell);
-
-		 mesh.cellVisitsByRay[iCell] += 1;
-
-		 overshoot = getOvershootDistance(exitCell, iRay, distanceToExit, verbose);
-
-		 if(updateRayAndIsMaxReached(exitCell, iRay, overshoot))
-			 insideDomain[iRay] = false;
-
-		 if (!visitedCellColumn[iRay].empty()){
-			 visitedCellColumn[iRay].back() += overshoot * mesh.getDensity(exitCell);
-		 }
-	 }
-
-	 updateRayPosition(iRay, distanceToExit + overshoot);
-
-    if(verbose){
-    	double distanceToCell = mesh.getDistanceToCell(rayPosition[iRay], exitCell);
-    	std::vector<int> closestCells;
-
-    	std::cout << "Ray position (after update) = " << rayPosition[iRay][0] << " "
-    			<< rayPosition[iRay][1] << " "
-				<< rayPosition[iRay][2] << "\n";
-
-        closestCells = mesh.findHostCellID(rayPosition[iRay], -1);
-        std::cout  << "Closest cells = ";
-
-    	for(int i = 0; i < closestCells.size(); i++)
-    		std::cout << closestCells[i] << ", ";
-
-    	std::cout  << "\n";
-    	std::cout  << "Distance from ray to exit cell = " << distanceToCell << "\n";
-
-    	if(exitCell != -1){
-    		std::vector<float> cellPos = mesh.cellCoordinates[exitCell];
-    		std::cout << "Next cell (from neighbour) = " << exitCell << "\n"
-    				<< "Position of cell (from neighbour search) = "
-					<< cellPos[0] << ", " << cellPos[1] << ", " << cellPos[2] << "\n";
-    	}
-    }
-
-
-    if(exitCell == -1){
-    	warningIssued = true;
-    	flagRay[iRay] = true;
-    }
-
-	 if(insideDomain[iRay] == false)
-		 return -1;
-
-
-    return exitCell;
- }
-
- void Rays::updateRayPosition(int iRay, double distance){
-	 for (int i = 0; i < 3; i++)
-		 rayPosition[iRay][i] += rayDirection[iRay][i] * distance;
- }
-
-double Rays::getOvershootDistance(int exitCell, int iRay, double distanceToExit, bool verbose){
-
-	if(insideDomain[iRay] == false)
-		return 0.0;
-
-	double distanceRayToExitCellCentre = mesh.getDistanceToCell(rayPosition[iRay], exitCell);
-	std::vector<double> positionTmp (3, 0.0);
-
-	double overshoot = distanceRayToExitCellCentre / 10;
-
-	int nIter = 0;
-	do {
-		for (int i = 0; i < 3; i++)
-			positionTmp[i] = rayPosition[iRay][i] + rayDirection[iRay][i] * (distanceToExit + overshoot);
-
-		nIter +=1;
-		if(nIter == maxnIter)
-			flagRay[iRay] = true;
-
-		overshoot /= 2;
-
-	} while ((mesh.findHostCellID(positionTmp, exitCell)[0] != exitCell) && (nIter < maxnIter));  // todo maybe replace by a check of the entire list, but a priori there should only be one cell as we no longer are on an edge
-
-    if(verbose)
-    	std::cout << "Ray position (before update) = " << rayPosition[iRay][0] << ", "  << rayPosition[iRay][1] << ", " << rayPosition[iRay][2] << "\n";
-
-    return overshoot;
-}
-
-bool Rays::updateRayAndIsMaxReached(int iCell, int iRay, double& distanceToExit){
-
-	double newDistanceTravelled = distanceTravelled[iRay] + distanceToExit;
-
-	if(distanceTravelled[iRay] + distanceToExit > maxRadius){
-
-		double fractionalDistance = (newDistanceTravelled - distanceTravelled[iRay])/(newDistanceTravelled - maxRadius);
-		distanceToExit *= fractionalDistance;
-
-		distanceTravelled[iRay] += distanceToExit;
-		visitedCellDistance[iRay].back() += distanceToExit;
-
-		return true;
+	if (verbose) {
+		std::cout << "Host index = " << iCell << ", distance from ray to host centre = "
+		          << mesh.getDistanceToCell(rayPosition[iRay], iCell) << "\n";
 	}
 
-	distanceTravelled[iRay] = newDistanceTravelled;
-	visitedCellDistance[iRay].push_back(newDistanceTravelled);
+	exitCell = findExitCellAndSetDistance(iCell, iRay, exitCell, distanceToExit, verbose);
+	exitCell = modifyExitCellIfOnInterface(iCell, iRay, exitCell, distanceToExit, verbose);
 
-	return false;
+	if (exitCell == -1) {
+		std::cerr << "Ray " << iRay << ": no exit cell found from cell " << iCell
+		          << ". You need a larger domain buffer size." << std::endl;
+		insideDomain[iRay] = false;
+		flagRay[iRay] = true;
+		return -1;
+	}
+
+	if (distanceToExit < 1e-10)
+		std::cerr << "Warning: distanceToExit = " << distanceToExit
+		          << ". You seem to have ended up on an edge; how did you do that?!" << std::endl;
+
+	// Segment of the ray inside iCell: from where it entered (including any overshoot carried over)
+	// to the exit face, cut at maxRadius.
+	const double segmentStart = distanceTravelled[iRay] - carriedDistance[iRay];
+	double segmentEnd = distanceTravelled[iRay] + distanceToExit;
+	const bool reachedMaxRadius = (segmentEnd >= maxRadius);
+	if (reachedMaxRadius) {
+		segmentEnd = maxRadius;
+		distanceToExit = std::max(0.0, maxRadius - distanceTravelled[iRay]);
+	}
+
+	visitedCells[iRay].push_back(iCell);
+	visitedCellColumn[iRay].push_back(std::max(0.0, segmentEnd - segmentStart) * mesh.getDensity(iCell));
+	visitedCellDistance[iRay].push_back(segmentEnd);
+	mesh.cellVisitsByRay[iCell] += 1;
+
+	updateRayPosition(iRay, distanceToExit);
+	distanceTravelled[iRay] += distanceToExit;
+	carriedDistance[iRay] = 0.0;
+
+	if (reachedMaxRadius) {
+		distanceTravelled[iRay] = maxRadius;   // an earlier overshoot may have stepped just past it
+		insideDomain[iRay] = false;
+		return -1;
+	}
+
+	// Step a little past the face so the ray is unambiguously inside exitCell; that length counts towards exitCell.
+	const double overshoot = getOvershootDistance(exitCell, iRay, verbose);
+	updateRayPosition(iRay, overshoot);
+	distanceTravelled[iRay] += overshoot;
+	carriedDistance[iRay] = overshoot;
+
+	if (verbose) {
+		std::cout << "Ray position (after update) = " << rayPosition[iRay][0] << " " << rayPosition[iRay][1] << " "
+		          << rayPosition[iRay][2] << ", next cell = " << exitCell << "\n";
+	}
+
+	return exitCell;
 }
 
+void Rays::updateRayPosition(int iRay, double distance){
+	for (int i = 0; i < 3; i++)
+		rayPosition[iRay][i] += rayDirection[iRay][i] * distance;
+}
+
+// Smallest step (halving from 1/10 of the distance to the cell centre) that puts the ray inside exitCell.
+double Rays::getOvershootDistance(int exitCell, int iRay, bool verbose){
+	std::vector<double> positionTmp(3, 0.0);
+	double overshoot = mesh.getDistanceToCell(rayPosition[iRay], exitCell) / 10.0;
+
+	for (int nIter = 0; nIter < maxnIter; ++nIter) {
+		for (int i = 0; i < 3; i++)
+			positionTmp[i] = rayPosition[iRay][i] + rayDirection[iRay][i] * overshoot;
+
+		if (mesh.findHostCellID(positionTmp, exitCell)[0] == exitCell)
+			return overshoot;
+
+		overshoot /= 2.0;
+	}
+
+	if (verbose)
+		std::cout << "Ray " << iRay << ": could not place the ray inside cell " << exitCell << "\n";
+	flagRay[iRay] = true;
+	return overshoot;
+}
 
 int Rays::modifyExitCellIfOnInterface(int iCell, int iRay, int exitCell, double distanceToExit, bool verbose){
+	if (exitCell == -1)
+		return exitCell;
 
-	double distanceToExitTmp;
-	std::vector<float> cellPos = mesh.cellCoordinates[iCell];
-	std::vector<double> normalVector (3, 0.0);
-	std::vector<double> pointOnInterface (3, 0.0);
-	std::vector<double> positionTmp (3, 0.0);
+	const std::vector<float>& cellPos = mesh.cellCoordinates[iCell];
+	std::vector<double> normalVector(3, 0.0);
+	std::vector<double> pointOnInterface(3, 0.0);
+	std::vector<double> positionTmp(3, 0.0);
 
 	for (int i = 0; i < 3; i++)
-		 positionTmp[i] = rayPosition[iRay][i] + rayDirection[iRay][i] * distanceToExit;
+		positionTmp[i] = rayPosition[iRay][i] + rayDirection[iRay][i] * distanceToExit;
 
+	const int targetCell = mesh.findHostCellID(positionTmp, exitCell)[0];
 
-	 int targetCell = mesh.findHostCellID(positionTmp, exitCell)[0];
+	if (targetCell != exitCell && targetCell != iCell) {
+		flagRay[iRay] = true;
+		if (verbose)
+			std::cout << "Interface issue: iCell = " << iCell << ", exitCell = " << exitCell
+			          << ", wants to be in cell = " << targetCell << std::endl;
 
-	 if(targetCell != exitCell && targetCell != iCell){
+		for (int neighbour : mesh.neighbourList[iCell]) {
+			const std::vector<float>& neighbourPos = mesh.cellCoordinates[neighbour];
 
-		 flagRay[iRay] = true;
-		 if(verbose)
-			 std::cout << "Here there's an issue. iCell = " << iCell << ", exitCell = " << exitCell << ", wants to be in cell = " <<  targetCell << std::endl;
-
-		 for (int neighbour : mesh.neighbourList[iCell]){
-			 std::vector<float> neighbourPos = mesh.cellCoordinates[neighbour];
-
-			 for (int i = 0; i < 3; i++){
-				 normalVector[i] = neighbourPos[i] - cellPos[i];
-				 pointOnInterface[i] = 0.5 * (cellPos[i] + neighbourPos[i]);
-			 }
-
-			 double denominator = normalVector[0] * rayDirection[iRay][0] + normalVector[1] * rayDirection[iRay][1] + normalVector[2] * rayDirection[iRay][2];
-
-			 if(denominator <= 0.)
-				 continue;
-
-			 distanceToExitTmp = normalVector[0] * (pointOnInterface[0] - rayPosition[iRay][0])
-					 + normalVector[1] * (pointOnInterface[1] - rayPosition[iRay][1])
-					 + normalVector[2] * (pointOnInterface[2] - rayPosition[iRay][2]);
-
-			 distanceToExitTmp = distanceToExitTmp/denominator;
-
-			 if(verbose)
-				 std::cout << "cell index = " << neighbour << ", distance = " << distanceToExitTmp << std::endl;
-
-			 if((distanceToExitTmp < 0) && (distanceToExitTmp > -minTolerance))
-				 exitCell = neighbour;
-			 else if ((neighbour == targetCell) && (fabs(distanceToExitTmp - distanceToExit) < minTolerance))
-				 exitCell = neighbour;
-
-
-		 }
-	 }
-
-	 return exitCell;
-}
-
-
-int Rays::findExitCellAndSetDistance(int iCell, int iRay, int& exitCell, double& distanceToExit, bool verbose){
-	 double distanceToExitTmp;
-	 std::vector<float> cellPos = mesh.cellCoordinates[iCell];
-	 std::vector<double> normalVector (3, 0.0);
-	 std::vector<double> pointOnInterface (3, 0.0);
-
-	 for (int neighbour : mesh.neighbourList[iCell]){
-
-		 std::vector<float> neighbourPos = mesh.cellCoordinates[neighbour];
-
-		 if(verbose)
-			 std::cout << "Neighbour Index = " << neighbour << ", Neighbour Position = " << neighbourPos[0] << ", " << neighbourPos[1] << ", " << neighbourPos[2] << "\n";
-
-		 for (int i = 0; i < 3; i++){
-			 normalVector[i] = neighbourPos[i] - cellPos[i];
-			 pointOnInterface[i] = 0.5 * (cellPos[i] + neighbourPos[i]);
-		 }
-
-		 double denominator = normalVector[0] * rayDirection[iRay][0] + normalVector[1] * rayDirection[iRay][1] + normalVector[2] * rayDirection[iRay][2];
-		 if(denominator <= 0.)
-			 continue;
-
-		 distanceToExitTmp = normalVector[0] * (pointOnInterface[0] - rayPosition[iRay][0])
-				 + normalVector[1] * (pointOnInterface[1] - rayPosition[iRay][1])
-				 + normalVector[2] * (pointOnInterface[2] - rayPosition[iRay][2]);
-		 distanceToExitTmp = distanceToExitTmp/denominator;
-
-
-		 if(verbose)
-			 std::cout << std::scientific << std::setprecision(12) << "Distance to Neighbour = " << distanceToExitTmp << " denominator = " << denominator << "\n";
-
-		 if((distanceToExitTmp <= distanceToExit) && (distanceToExitTmp > 0)){
-			 distanceToExit = distanceToExitTmp;
-			 exitCell = neighbour;
-
-			 if(verbose)
-				 std::cout << "New Neighbour candidate = " << neighbour << "\n";
-
-		 }
-	 }
-
-	 return exitCell;
-}
-
-
-void Rays::outputResults(std::string& ofileName) {
-    std::ofstream outputFile(ofileName);
-
-    if (!outputFile.is_open()) {
-        std::cerr << "Error opening file for output!" << std::endl;
-        return;
-    }
-
-    // Print column headers with fixed widths
-    outputFile << std::left
-               << std::setw(6)  << "Ray"
-               << std::setw(10) << "Theta"
-               << std::setw(10) << "Phi"
-               << std::setw(15) << "Column"
-               << std::setw(15) << "Distance"
-               << std::setw(6)  << "Flag"
-               << std::setw(10) << "LastVisit"
-               << std::endl;
-
-    for (int i = 0; i < nRays; ++i) {
-        outputFile << std::left
-                   << std::setw(6)  << i
-                   << std::setw(10) << std::fixed << std::setprecision(3) << theta[i]
-                   << std::setw(10) << std::fixed << std::setprecision(3) << phi[i]
-                   << std::setw(15) << std::fixed << std::setprecision(6) << columnHI[i]
-                   << std::setw(15) << std::fixed << std::setprecision(6) << distanceTravelled[i]
-                   << std::setw(6)  << flagRay[i]
-				   << std::setw(10) << rayTargetCell[i]
-                   << std::endl;
-    }
-
-    outputFile.close();
-    std::cout << "Ray properties have been written to '" << ofileName << "'" << std::endl;
-}
-
-double Rays::distanceSquared(std::vector<float>& a, std::vector<float>& b){
-	return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
-}
-
-void Rays::updateColumnAndFlux(int iRay, double time, double dtime, bool useAverageXH){
-
-	if(timeDependent){
-
-		int j = 0;
-		double columnHIIindTime = 0.;
-		std::vector<double> fluxOfRay (visitedCells[iRay].size(), 0.0);
-
-		for (int i = 0; i < visitedCells[iRay].size(); i++){
-
-			if(i > 0)
-				columnHIIindTime += visitedCellColumn[iRay][i] * (1 - mesh.getHIIFraction(visitedCells[iRay][i])) / 2.0
-					+ visitedCellColumn[iRay][i-1] * (1 - mesh.getHIIFraction(visitedCells[iRay][i-1])) / 2.0;
-
-			//todo: should use linear interpolation instead
-			while((distanceSquared(mesh.cellCoordinates[visitedCells[iRay][j]], mesh.cellCoordinates[visitedCells[iRay][i]]) > speedOfLightInternal * speedOfLightInternal * dtime * dtime)
-					&& (j < visitedCells[iRay].size() - 2) && (j < i)){
-
-				columnHIIindTime -= visitedCellColumn[iRay][j] * (1 - mesh.getHIIFraction(visitedCells[iRay][j])) / 2.0;
-						if(j < visitedCells[iRay].size() - 1)
-							columnHIIindTime -= visitedCellColumn[iRay][j+1] * (1 - mesh.getHIIFraction(visitedCells[iRay][j+1])) / 2.0;
-
-				j++;
+			for (int i = 0; i < 3; i++) {
+				normalVector[i] = neighbourPos[i] - cellPos[i];
+				pointOnInterface[i] = 0.5 * (cellPos[i] + neighbourPos[i]);
 			}
 
-			fluxOfRay[i] = (j == 0? source.getLuminosity(time - dtime/2.0) * rayWeight[iRay]: mesh.getFluxOfRayInCell(iRay, j)) * std::exp(-ionisationCrossSectionHI_inInternalUnits * columnHIIindTime);
-			mesh.cellIncomingPhotonRate[visitedCells[iRay][i]] += fluxOfRay[i];
+			const double denominator = normalVector[0] * rayDirection[iRay][0] + normalVector[1] * rayDirection[iRay][1]
+			                         + normalVector[2] * rayDirection[iRay][2];
+			if (denominator <= 0.)
+				continue;
+
+			double distanceToExitTmp = normalVector[0] * (pointOnInterface[0] - rayPosition[iRay][0])
+			                         + normalVector[1] * (pointOnInterface[1] - rayPosition[iRay][1])
+			                         + normalVector[2] * (pointOnInterface[2] - rayPosition[iRay][2]);
+			distanceToExitTmp /= denominator;
+
+			if (verbose)
+				std::cout << "cell index = " << neighbour << ", distance = " << distanceToExitTmp << std::endl;
+
+			if ((distanceToExitTmp < 0) && (distanceToExitTmp > -minTolerance))
+				exitCell = neighbour;
+			else if ((neighbour == targetCell) && (std::fabs(distanceToExitTmp - distanceToExit) < minTolerance))
+				exitCell = neighbour;
 		}
-
-		for (int i = 0; i < visitedCells[iRay].size(); i++)
-			mesh.setFluxOfRayInCell(iRay, i, fluxOfRay[i]);
-
-	} else {
-
-	    double NdotFinal  = source.getLuminosity(time) * rayWeight[iRay];
-		for (int i = 0; i < visitedCells[iRay].size(); i++){
-		    int iCell        = visitedCells[iRay][i];
-
-		    NdotFinal *= hasLightReachedThisCell(visitedCellDistance[iRay][i], time);
-
-		    double xHII = mesh.xH_old[iCell];
-		    if(useAverageXH)
-		    	xHII = mesh.xH_pred[iCell];
-
-		    xHII = std::max(0.0, std::min(1.0, xHII));
-		    double neutral = 1.0 - xHII;
-
-		    double yHe       = mesh.getHeIIFraction(iCell);
-		    double zHe       = mesh.getHeIIIFraction(iCell);
-		    double neutralHe = 1.0 - yHe - zHe;
-
-	        double dColumnHI     = visitedCellColumn[iRay][i] * mesh.xHydrogen * neutral;
-	        double dColumnHeI    = visitedCellColumn[iRay][i] * mesh.yHelium   * neutralHe;
-	        double dColumnHeII   = visitedCellColumn[iRay][i] * mesh.yHelium   * yHe;
-	        double dColumnDust   = visitedCellColumn[iRay][i]; //todo
-
-	        const double tauHI   = ionisationCrossSectionHI_inInternalUnits    * dColumnHI;
-	        const double tauHeI  = ionisationCrossSectionHeI_inInternalUnits   * dColumnHeI;
-	        const double tauHeII = ionisationCrossSectionHeII_inInternalUnits  * dColumnHeII;
-	        const double tauDust = dustAbsorptionOpacity_inInternalUnits       * dColumnDust;
-
-	        const double dtau = tauHI + tauHeI + tauHeII + tauDust;
-	        const double fabs = 1.0 - std::exp(-dtau);
-	        const double Nabs = fabs * NdotFinal;
-
-	        const double invTau = 1.0 / (dtau + 1e-99);
-	        double NabsHI       = Nabs * tauHI   * invTau;
-	        double NabsHeI      = Nabs * tauHeI  * invTau;
-	        double NabsHeII     = Nabs * tauHeII * invTau;
-	        double NabsDust     = Nabs * tauDust * invTau;
-
-	        mesh.setPhotonAbsorptionRateHI(iCell,   mesh.getPhotonAbsorptionRateHI(iCell)   + NabsHI);
-	        mesh.setPhotonAbsorptionRateHeI(iCell,  mesh.getPhotonAbsorptionRateHeI(iCell)  + NabsHeI);
-	        mesh.setPhotonAbsorptionRateHeII(iCell, mesh.getPhotonAbsorptionRateHeII(iCell) + NabsHeII);
-	        mesh.cellIncomingPhotonRate[iCell] += NdotFinal;
-
-		    columnHI[iRay]   += dColumnHI;
-		    columnDust[iRay] += dColumnDust;
-
-	        NdotFinal *= 1.0 - fabs;
-		}
-
-		finalLuminosity[iRay] = NdotFinal;
 	}
 
+	return exitCell;
 }
 
-int Rays::hasLightReachedThisCell(double totalDistance, double time){
-	double lightTravelDistance  = speedOfLight  * time * mesh.unitLength/mesh.unitVelocity;
-	double totalDistance_in_cgs = totalDistance * mesh.unitLength;
+int Rays::findExitCellAndSetDistance(int iCell, int iRay, int& exitCell, double& distanceToExit, bool verbose){
+	const std::vector<float>& cellPos = mesh.cellCoordinates[iCell];
+	std::vector<double> normalVector(3, 0.0);
+	std::vector<double> pointOnInterface(3, 0.0);
 
-	if(lightTravelDistance >= totalDistance_in_cgs)
-		return 1;
-	else
-		return 0;
+	for (int neighbour : mesh.neighbourList[iCell]) {
+		const std::vector<float>& neighbourPos = mesh.cellCoordinates[neighbour];
+
+		for (int i = 0; i < 3; i++) {
+			normalVector[i] = neighbourPos[i] - cellPos[i];
+			pointOnInterface[i] = 0.5 * (cellPos[i] + neighbourPos[i]);
+		}
+
+		const double denominator = normalVector[0] * rayDirection[iRay][0] + normalVector[1] * rayDirection[iRay][1]
+		                         + normalVector[2] * rayDirection[iRay][2];
+		if (denominator <= 0.)
+			continue;
+
+		double distanceToExitTmp = normalVector[0] * (pointOnInterface[0] - rayPosition[iRay][0])
+		                         + normalVector[1] * (pointOnInterface[1] - rayPosition[iRay][1])
+		                         + normalVector[2] * (pointOnInterface[2] - rayPosition[iRay][2]);
+		distanceToExitTmp /= denominator;
+
+		if (verbose)
+			std::cout << std::scientific << std::setprecision(12) << "Neighbour " << neighbour
+			          << ": distance = " << distanceToExitTmp << ", denominator = " << denominator << "\n";
+
+		if ((distanceToExitTmp <= distanceToExit) && (distanceToExitTmp > 0)) {
+			distanceToExit = distanceToExitTmp;
+			exitCell = neighbour;
+		}
+	}
+
+	return exitCell;
+}
+
+void Rays::outputResults(const std::string& ofileName) {
+	std::ofstream outputFile(ofileName);
+
+	if (!outputFile.is_open()) {
+		std::cerr << "Error opening file for output: " << ofileName << std::endl;
+		return;
+	}
+
+	outputFile << std::left
+	           << std::setw(8)  << "Ray"
+	           << std::setw(10) << "Theta"
+	           << std::setw(10) << "Phi"
+	           << std::setw(15) << "Column"
+	           << std::setw(15) << "Distance"
+	           << std::setw(6)  << "Flag"
+	           << std::setw(10) << "Target"
+	           << std::endl;
+
+	for (int i = 0; i < nRays; ++i) {
+		outputFile << std::left
+		           << std::setw(8)  << i
+		           << std::setw(10) << std::fixed << std::setprecision(3) << theta[i]
+		           << std::setw(10) << std::fixed << std::setprecision(3) << phi[i]
+		           << std::setw(15) << std::scientific << std::setprecision(6) << columnHI[i]
+		           << std::setw(15) << std::fixed << std::setprecision(6) << distanceTravelled[i]
+		           << std::setw(6)  << flagRay[i]
+		           << std::setw(10) << rayTargetCell[i]
+		           << std::endl;
+	}
+
+	std::cout << "Ray properties have been written to '" << ofileName << "'" << std::endl;
+}
+
+// Photon-conserving transfer along one ray. Luminosity and the light-travel condition are evaluated
+// at the middle of the step.
+void Rays::updateColumnAndFlux(int iRay, double time, double dtime, bool useAverageXH){
+	const double tMid = time + 0.5 * dtime;
+	double Ndot = source.getLuminosity(tMid) * rayWeight[iRay];
+
+	for (size_t i = 0; i < visitedCells[iRay].size(); i++) {
+		if (Ndot <= 0.0 || !hasLightReachedThisCell(visitedCellDistance[iRay][i], tMid)) {
+			Ndot = 0.0;
+			break;
+		}
+
+		const int iCell = visitedCells[iRay][i];
+
+		double xHII = useAverageXH ? mesh.xH_pred[iCell] : mesh.xH_old[iCell];
+		xHII = std::clamp(xHII, 0.0, 1.0);
+
+		const double yHe       = mesh.getHeIIFraction(iCell);
+		const double zHe       = mesh.getHeIIIFraction(iCell);
+		const double neutralHe = 1.0 - yHe - zHe;
+
+		const double dColumnHI   = visitedCellColumn[iRay][i] * mesh.xHydrogen * (1.0 - xHII);
+		const double dColumnHeI  = visitedCellColumn[iRay][i] * mesh.yHelium   * neutralHe;
+		const double dColumnHeII = visitedCellColumn[iRay][i] * mesh.yHelium   * yHe;
+		const double dColumnDust = visitedCellColumn[iRay][i];   // total gas column; dust-to-gas ratio is in the opacity
+
+		const double tauHI   = ionisationCrossSectionHI_inInternalUnits   * dColumnHI;
+		const double tauHeI  = ionisationCrossSectionHeI_inInternalUnits  * dColumnHeI;
+		const double tauHeII = ionisationCrossSectionHeII_inInternalUnits * dColumnHeII;
+		const double tauDust = dustAbsorptionOpacity_inInternalUnits      * dColumnDust;
+
+		const double dtau = tauHI + tauHeI + tauHeII + tauDust;
+		const double fractionAbsorbed = -std::expm1(-dtau);
+		const double Nabs = fractionAbsorbed * Ndot;
+
+		// Absorbed photons are shared between absorbers in proportion to their optical depth.
+		if (dtau > 0.0) {
+			mesh.setPhotonAbsorptionRateHI(iCell,   mesh.getPhotonAbsorptionRateHI(iCell)   + Nabs * tauHI   / dtau);
+			mesh.setPhotonAbsorptionRateHeI(iCell,  mesh.getPhotonAbsorptionRateHeI(iCell)  + Nabs * tauHeI  / dtau);
+			mesh.setPhotonAbsorptionRateHeII(iCell, mesh.getPhotonAbsorptionRateHeII(iCell) + Nabs * tauHeII / dtau);
+		}
+		mesh.cellIncomingPhotonRate[iCell] += Ndot;
+
+		columnHI[iRay]   += dColumnHI;
+		columnDust[iRay] += dColumnDust;
+
+		Ndot -= Nabs;
+	}
+
+	finalLuminosity[iRay] = Ndot;
+}
+
+bool Rays::hasLightReachedThisCell(double totalDistance, double time) const {
+	const double lightTravelDistance_in_cgs = speedOfLight * time * mesh.unitLength / mesh.unitVelocity;
+	return lightTravelDistance_in_cgs >= totalDistance * mesh.unitLength;
 }
 
 void Rays::calculateRays(){
-	for(int iRay = 0; iRay < nRays; iRay++){
+	for (int iRay = 0; iRay < nRays; iRay++) {
 		int iCell = startCell;
-		while(insideDomain[iRay])
+		while (insideDomain[iRay])
 			iCell = travelToNextCell(iCell, iRay, false);
+	}
 
-		mesh.resizeFluxOfRayInCell(iRay, visitedCells[iRay].size());
-		}
+	const int nFlagged = std::count(flagRay.begin(), flagRay.end(), true);
+	if (nFlagged > 0)
+		std::cout << "Warning: " << nFlagged << " of " << nRays
+		          << " rays were flagged (no exit cell, interface ambiguity or overshoot failure)." << std::endl;
 }
 
 void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
-	for(int iRay = 0; iRay < nRays; iRay++){
+	for (int iRay = 0; iRay < nRays; iRay++) {
 		columnHI[iRay]   = 0.;
 		columnDust[iRay] = 0.;
 		updateColumnAndFlux(iRay, time, dtime, useAverageXH);
 	}
-}
-
-Rays::~Rays() {
 }

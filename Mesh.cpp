@@ -7,10 +7,8 @@
 
 #include "common_includes.h"
 #include "Mesh.h"
-#include <filesystem>
-#include <unordered_map>
 
-Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo, const std::string& initHIIFile) : fileMeshIndices(fileMeshIndices), snapshot(snapshot), maxRadius(maxRadius), sourcePosition(sourcePosition), cosmo(cosmo) {
+Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo, const std::string& initHIIFile) : cosmo(cosmo), maxRadius(maxRadius), sourcePosition(sourcePosition), fileMeshIndices(fileMeshIndices), snapshot(snapshot) {
 
     readSnapshot(snapshot);
 
@@ -91,14 +89,8 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
     xH_old.resize(numCells, 0.0);
     xH_pred.resize(numCells, 0.0);
 
-	fluxOfRayInCell.resize(numCells);
-
 	IdPairs       = readVoronoiIndices(fileMeshIndices);
 	neighbourList = collectNeighbours(IdPairs, cellIDs);
-}
-
-void Mesh::resizeFluxOfRayInCell(int iRay, int numVisitedCells){
-	fluxOfRayInCell[iRay].resize(numVisitedCells, 0.0);
 }
 
 double Mesh::getMass(int iCell){
@@ -126,10 +118,6 @@ double Mesh::getHeNumberDensity_in_cgs(int iCell) {
     return yHelium * cellDensity[iCell] / heliumMass * unitMass / std::pow(unitLength, 3.0);
 }
 
-double Mesh::getElectronNumberDensity_in_cgs(int iCell){
-	return cellHIIFraction[iCell] * getHNumberDensity_in_cgs(iCell);
-}
-
 double Mesh::getMeanMolecularWeight(int iCell){
     double xHII = getHIIFraction(iCell);
     double yHeII = getHeIIFraction(iCell);
@@ -150,14 +138,6 @@ double Mesh::getTemperature_in_K(int iCell){
         temperature = getSpecificInternalEnergy(iCell) * unitVelocity * unitVelocity * (adiabaticIndex - 1.0) * getMeanMolecularWeight(iCell) * protonMass / boltzmannConstant;
     }
     return temperature;
-}
-
-double Mesh::getMetallicityInSolar(int iCell){
-	return cellMetallicity[iCell]/0.0127;
-}
-
-double Mesh::getFluxOfRayInCell(int iRay, int iCell){
-	return fluxOfRayInCell[iRay][iCell];
 }
 
 double Mesh::getIncomingPhotonRate(int iCell){
@@ -200,10 +180,6 @@ int Mesh::getIndex(int iCell){
 	return cellIndices[iCell];
 }
 
-void Mesh::setFluxOfRayInCell(int iRay, int iCell, double newValue){
-	fluxOfRayInCell[iRay][iCell] = newValue;
-}
-
 void Mesh::setPhotonAbsorptionRateHI(int iCell, double newValue){
 	cellPhotonAbsorptionRateHI[iCell] = newValue;
 }
@@ -234,6 +210,7 @@ void Mesh::getNumCellsInRegion(){
     std::vector<double> filteredDensity;
     std::vector<double> filteredSpecificInternalEnergy;
     std::vector<double> filteredMasses;
+    std::vector<double> filteredStarFormationRate;
     std::vector<int> filteredIDs;
     std::vector<int> filteredCellIndices;
 	std::vector<float> cellPos;
@@ -242,9 +219,9 @@ void Mesh::getNumCellsInRegion(){
 
 	for(int iCell = 0; iCell < numCells; iCell++){
 		cellPos   = cellCoordinates[iCell];
-        double dx = cellPos[0] - cellCoordinates[startCell][0]; //sourcePosition[0];
-        double dy = cellPos[1] - cellCoordinates[startCell][1]; //sourcePosition[1];
-        double dz = cellPos[2] - cellCoordinates[startCell][2]; //sourcePosition[2];
+        double dx = cellPos[0] - cellCoordinates[startCell][0];
+        double dy = cellPos[1] - cellCoordinates[startCell][1];
+        double dz = cellPos[2] - cellCoordinates[startCell][2];
         double rDistance = std::sqrt(dx*dx + dy*dy + dz*dz);
 
 		if(rDistance <= 1.2 * maxRadius){
@@ -253,6 +230,7 @@ void Mesh::getNumCellsInRegion(){
             filteredDensity.push_back(cellDensity[iCell]);
             filteredSpecificInternalEnergy.push_back(cellSpecificInternalEnergy[iCell]);
             filteredMasses.push_back(cellMass[iCell]);
+            filteredStarFormationRate.push_back(cellStarFormationRate[iCell]);
             filteredIDs.push_back(cellIDs[iCell]);
             filteredCellIndices.push_back(cellIndices[iCell]);
 		}
@@ -265,6 +243,7 @@ void Mesh::getNumCellsInRegion(){
     cellIDs = std::move(filteredIDs);
     cellIndices = std::move(filteredCellIndices);
     cellMass = std::move(filteredMasses);
+    cellStarFormationRate = std::move(filteredStarFormationRate);
 
     numCells = cellDensity.size();
 
@@ -282,46 +261,14 @@ void Mesh::resetPhotons(){
 
 
 
-void Mesh::readSnapshot(const std::string& snapshotBase) {
+void Mesh::readSnapshot(const std::string& snapshotFile) {
     try {
-        // std::cout << "Getting into getSnapshotFiles" << std::endl;
-    	// std::vector<std::string> files = getSnapshotFiles(snapshotBase);
+        H5::H5File file(snapshotFile, H5F_ACC_RDONLY);
+        readHeader(file);
 
-    	// std::cout << "[DEBUG] getSnapshotFiles() returned " << files.size() << " files:" << std::endl;
-    	// for (const auto& f : files) {
-    	//     std::cout << " - " << f << std::endl;
-    	// }
-
-        // // std::vector<std::string> files = snapshotBase;
-
-        // bool headerRead = false;
-
-        // for (const std::string& fileName : files) {
-        //     H5::H5File file(fileName, H5F_ACC_RDONLY);
-
-        //     if (!headerRead) {
-        //         readHeader(file);
-        //         headerRead = true;
-        //     }
-
-        //     appendDensity(file);
-        //     appendMass(file);
-        //     appendIDs(file);
-        //     appendCoordinates(file);
-        //     appendVelocities(file);
-        // }
-
-        bool headerRead = false;
-
-        H5::H5File file(snapshotBase, H5F_ACC_RDONLY);
-        if (!headerRead) {
-            readHeader(file);
-            headerRead = true;
-        }
-
-        if(!cosmo){
-        	scaleFactor = 1.0;
-        	HubbleParam = 1.0;
+        if (!cosmo) {
+            scaleFactor = 1.0;
+            HubbleParam = 1.0;
         }
 
         std::cout << "Using cosmology: scaleFactor: " << scaleFactor << "; HubbleParam: " << HubbleParam << std::endl;
@@ -333,22 +280,17 @@ void Mesh::readSnapshot(const std::string& snapshotBase) {
         appendCoordinates(file);
         appendVelocities(file);
         appendStarFormationRate(file);
-        //appendMetallicity(file);
-        //appendElectronFraction(file);
-        //appendXH(file);
 
         numCells = cellDensity.size();
         cellIndices.resize(numCells);
         std::iota(cellIndices.begin(), cellIndices.end(), 0);
 
-        std::cout << "Done reading snapshot: " << snapshotBase << std::endl;
+        std::cout << "Done reading snapshot: " << snapshotFile << std::endl;
         std::cout << "Total number of cells: " << numCells << std::endl;
 
     } catch (H5::Exception& e) {
-        std::cerr << "HDF5 error: " << e.getDetailMsg() << std::endl;
+        throw std::runtime_error("HDF5 error while reading " + snapshotFile + ": " + e.getDetailMsg());
     }
-
-    // TODO: cache IC data if needed
 }
 
 void Mesh::readHeader(H5::H5File& file) {
@@ -367,8 +309,7 @@ std::vector<std::pair<int, int>> Mesh::readVoronoiIndices(const std::string& fil
     std::ifstream file(filename, std::ios::binary);
 
     if (!file) {
-        std::cerr << "Error opening file: " << filename << std::endl;
-        return {};
+        throw std::runtime_error("Cannot open Voronoi mesh file: " + filename);
     }
 
     // Get file size
@@ -480,56 +421,9 @@ std::vector<int> Mesh::findHostCellID(const std::vector<double>& target, int cel
 }
 
 
-bool Mesh::checkIfExitCellNeighboursCurrentCell(int iCell, int exitCell){
-    bool test = false;
-    std::vector<int> possibleCells;
-
-	possibleCells.push_back(iCell);
-    possibleCells.insert(possibleCells.end(), neighbourList[iCell].begin(), neighbourList[iCell].end());
-
-    for (int cell : possibleCells) {
-    	if(cell == exitCell)
-    		test = true;
-    }
-
-    return test;
-}
-
 double Mesh::getDistanceToCell(const std::vector<double>& target, int cellIndex) {
     return sqrt(squaredDistance(cellCoordinates[cellIndex], target));
 
-}
-
-double Mesh::getDistanceBetweenCells(int iCell, int jCell) {
-
-	double dist = (cellCoordinates[iCell][0] - cellCoordinates[jCell][0]) * (cellCoordinates[iCell][0] - cellCoordinates[jCell][0])
-        		+ (cellCoordinates[iCell][1] - cellCoordinates[jCell][1]) * (cellCoordinates[iCell][1] - cellCoordinates[jCell][1])
-        		+ (cellCoordinates[iCell][2] - cellCoordinates[jCell][2]) * (cellCoordinates[iCell][2] - cellCoordinates[jCell][2]);
-
-	dist = sqrt(dist);
-
-    return dist;
-
-}
-
-void Mesh::saveVoronoiIndices(const std::string& filename, const std::vector<std::pair<int, int>>& IdPairs) {
-    std::ofstream file(filename, std::ios::binary);
-
-    if (!file) {
-        std::cerr << "Error opening file for writing: " << filename << std::endl;
-        return;
-    }
-
-    size_t size = IdPairs.size();
-    file.write(reinterpret_cast<const char*>(&size), sizeof(size));
-
-    for (const auto& pair : IdPairs) {
-        file.write(reinterpret_cast<const char*>(&pair.first), sizeof(pair.first));
-        file.write(reinterpret_cast<const char*>(&pair.second), sizeof(pair.second));
-    }
-
-    file.close();
-    std::cout << "Saved " << IdPairs.size() << " cell pairs to " << filename << std::endl;
 }
 
 void Mesh::appendDensity(H5::H5File& file) {
@@ -567,21 +461,6 @@ void Mesh::appendMass(H5::H5File& file) {
     dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
     cellMass.insert(cellMass.end(), buffer.begin(), buffer.end());
 }
-
-/*
-void Mesh::appendMetallicity(H5::H5File& file) {
-    H5::DataSet dataset = file.openDataSet("/PartType0/GFM_Metallicity");
-    H5::DataSpace dataspace = dataset.getSpace();
-
-    hsize_t numElements;
-    dataspace.getSimpleExtentDims(&numElements);
-
-    size_t offset = cellMetallicity.size();
-    cellMetallicity.resize(offset + numElements);
-
-    dataset.read(cellMetallicity.data() + offset, H5::PredType::NATIVE_DOUBLE);
-}
-*/
 
 void Mesh::appendIDs(H5::H5File& file) {
     H5::DataSet dataset = file.openDataSet("/PartType0/ParticleIDs");
@@ -643,81 +522,6 @@ void Mesh::appendStarFormationRate(H5::H5File& file) {
     std::vector<double> buffer(numElements);
     dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
     cellStarFormationRate.insert(cellStarFormationRate.end(), buffer.begin(), buffer.end());
-}
-
-/*
-void Mesh::appendElectronFraction(H5::H5File& file) {
-    H5::DataSet dataset = file.openDataSet("/PartType0/ElectronAbundance");
-    H5::DataSpace space = dataset.getSpace();
-
-    hsize_t numElements;
-    space.getSimpleExtentDims(&numElements);
-
-    std::vector<double> buffer(numElements);
-    dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
-    cellElectronFraction.insert(cellElectronFraction.end(), buffer.begin(), buffer.end());
-}
-*/
-
-/*
-void Mesh::appendXH(H5::H5File& file) {
-    H5::DataSet dataset = file.openDataSet("/PartType0/GFM_Metals");
-    H5::DataSpace space = dataset.getSpace();
-
-    hsize_t dims[2];
-    space.getSimpleExtentDims(dims);
-
-    std::vector<float> buffer(dims[0] * dims[1]);
-    dataset.read(buffer.data(), H5::PredType::NATIVE_FLOAT);
-
-    for (hsize_t i = 0; i < dims[0]; ++i) {
-        double XH = buffer[i * dims[1] + 0]; // Assuming Hydrogen is the first element
-        cellXH.push_back(XH);
-    }
-}
-*/
-
-std::vector<std::string> Mesh::getSnapshotFiles(const std::string& snapshotPath) {
-    std::vector<std::string> files;
-
-    std::filesystem::path inputPath(snapshotPath);
-    std::filesystem::path dir = inputPath.parent_path();
-    if (dir.empty()) dir = ".";
-
-    // std::cout << "Trying baseName" << std::endl;
-    // std::cout << "baseName" << inputPath << std::endl;
-    // std::string baseName = inputPath.stem().string();     // "snap_006"
-    // std::cout << "Trying extension" << std::endl;
-    // std::string extension = inputPath.extension().string(); // ".hdf5"
-
-    // std::cout << "Trying step 1" << std::endl;
-    // // Step 1: Look for split files like snap_006.0.hdf5, snap_006.1.hdf5, ...
-    // for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-    //     if (!entry.is_regular_file()) continue;
-
-    //     std::string fname = entry.path().filename().string();
-
-    //     // Match baseName.N.hdf5, e.g., snap_006.0.hdf5
-    //     if (fname.rfind(baseName + ".", 0) == 0 &&
-    //         fname.size() > baseName.size() + 6 &&
-    //         fname.compare(fname.size() - 6, 6, ".hdf5") == 0) {
-    //         files.push_back(entry.path().string());
-    //     }
-    // }
-
-    std::cout << "Going directly to step 2" << std::endl;
-    std::cout << "Trying with " << snapshotPath << std::endl;
-    std::cout << "Empty? " << files.empty() << std::endl;
-    std::cout << "Exists? " << std::filesystem::exists(snapshotPath) << std::endl;
-    // Step 2: Fallback to monolithic file if no split files found
-    if (files.empty() && std::filesystem::exists(snapshotPath)) {
-        std::cout << "Made it here" << std::endl;
-        files.push_back(snapshotPath);
-    }
-    std::cout << "Got through step 2" << std::endl;
-
-    std::sort(files.begin(), files.end());
-    return files;
 }
 
 Mesh::~Mesh() {

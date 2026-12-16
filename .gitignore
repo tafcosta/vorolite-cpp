@@ -75,3 +75,10 @@ vorolite_rt_sub.slurm
 vorolite_rt_sub_alt1.slurm
 vorolite_rt_sub_alt2.slurm
 /Debug/
+
+# build artefacts
+*.o
+
+# test data and outputs
+tests/stromgren/data/
+tests/stromgren/out_*/

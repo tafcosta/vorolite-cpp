@@ -5,244 +5,206 @@
 #include "Source.h"
 #include "SourceVariable.h"
 
-void parseRayParamFile(const std::string& fileName, bool& cosmo,
-		int& nOutputs,
-		double& HIionisationXsection,
-		double& HeIionisationXsection,
-		double& HeIIionisationXsection,
-		double& dustAbsorptionOpacity,  double& maxRadius,
-        std::vector<double>& sourcePosition, double& lumTotal, double& timeMax, double& dtime, int64_t& Nside, std::string& initHIIFile,
-        std::string& meshFile, std::string& snapFile, std::string& oDirectory);
+struct RunParameters {
+	bool cosmo = false;
+	int nOutputs = 100;
+
+	double HIionisationCrossSection   = 0.0;
+	double HeIionisationCrossSection  = 0.0;
+	double HeIIionisationCrossSection = 0.0;
+	double dustAbsorptionOpacity      = 0.0;
+
+	double maxRadius = 0.0;
+	std::vector<double> sourcePosition = std::vector<double>(3, 0.5);
+	double lumTotal = 0.0;
+	double timeMax  = 0.0;
+	double dtime    = 1.e-9;
+	int64_t Nside   = 4;
+
+	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
+};
+
+RunParameters parseRayParamFile(const std::string& fileName);
+void writeIonisationState(const std::string& fileName, Mesh& mesh, double time);
+
+static std::string formatSnapshotIndex(int index) {
+	std::ostringstream ss;
+	ss << std::setw(3) << std::setfill('0') << index;
+	return ss.str();
+}
 
 int main(int argc, char* argv[]) {
 
-    if (argc < 2) {
-        std::cerr << "Usage: " << argv[0] << " <parameter_file>" << std::endl;
-        return 1;
-    }
+	if (argc < 2) {
+		std::cerr << "Usage: " << argv[0] << " <parameter_file>" << std::endl;
+		return 1;
+	}
 
-    std::string paramFile = argv[1];
-    std::cout << "We are getting our parameters from \'" << paramFile << "\'" <<  std::endl;
+	const std::string paramFile = argv[1];
+	std::cout << "We are getting our parameters from '" << paramFile << "'" << std::endl;
 
-    int nOutputs = 100;
+	RunParameters par;
+	try {
+		par = parseRayParamFile(paramFile);
+	} catch (const std::exception& e) {
+		std::cerr << "Error: " << e.what() << std::endl;
+		return 1;
+	}
 
-    double HIionisationCrossSection   = 0.0;
-    double HeIionisationCrossSection  = 0.0;
-    double HeIIionisationCrossSection = 0.0;
-    double dustAbsorptionOpacity      = 0.0;
-
-    double maxRadius = 0.0;
-    double lumTotal  = 0.0;
-    double timeMax   = 0.0;
-    double dtime     = 1.e-9;
-
-    int64_t Nside = 4;
-    bool cosmo = false;
-    std::vector<double> sourcePosition(3, 0.5);
-    std::string meshFile, snapFile, oDirectory, initHIIFile;
-    std::filesystem::path lightcurvefile = "/home/lt589/Lion_ref_snap_112.txt";
-
-    parseRayParamFile(paramFile, cosmo, nOutputs, HIionisationCrossSection, HeIionisationCrossSection, HeIIionisationCrossSection, dustAbsorptionOpacity,
-    		maxRadius, sourcePosition, lumTotal, timeMax, dtime, Nside, initHIIFile, meshFile, snapFile, oDirectory);
-
-    if (maxRadius == 0.0 || meshFile.empty() || snapFile.empty()) {
-        std::cerr << "Error: Missing or invalid parameters in rayParam.txt" << std::endl;
-        return 1;
-    }
+	if (par.maxRadius <= 0.0 || par.meshFile.empty() || par.snapFile.empty() || par.timeMax <= 0.0 || par.dtime <= 0.0) {
+		std::cerr << "Error: maxRadius, meshFile, snapFile, timeMax and dtime must all be set (and positive) in "
+		          << paramFile << std::endl;
+		return 1;
+	}
 
 	std::cout << "Starting VoroLite++ RT (Version 1.0)!" << std::endl;
-    Mesh *mesh = new Mesh(meshFile, snapFile, maxRadius, sourcePosition, cosmo, initHIIFile);
-    maxRadius = mesh->maxRadius;
-    sourcePosition = mesh->sourcePosition;
-    // Source *source = new Source(sourcePosition, lumTotal); //Source* source = new SourceVariable(sourcePosition,lumTotal, lightcurvefile.string());
-    Source* source = new SourceVariable(sourcePosition, lumTotal, lightcurvefile.string());
-    Rays *rays = new Rays(HIionisationCrossSection, HeIionisationCrossSection, HeIIionisationCrossSection, maxRadius, Nside, *mesh, *source);
-    Photochemistry *photochemistry = new Photochemistry(*mesh, *rays, HIionisationCrossSection, HeIionisationCrossSection, HeIIionisationCrossSection);
 
-    std::cout << "Printing initial conditions..." << std::endl;
+	try {
+		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile);
 
-    auto formatSnapshotIndex = [](int index) {
-        std::ostringstream ss;
-        ss << std::setw(3) << std::setfill('0') << index;
-        return ss.str();
-    };
+		// Mesh converts maxRadius and the source position to physical internal units
+		std::unique_ptr<Source> source;
+		if (par.lightcurveFile.empty())
+			source = std::make_unique<Source>(mesh.sourcePosition, par.lumTotal);
+		else
+			source = std::make_unique<SourceVariable>(mesh.sourcePosition, par.lumTotal, par.lightcurveFile);
 
-    std::ostringstream filename;
-    filename << oDirectory << "HIIfraction_" << formatSnapshotIndex(0) << ".txt";
+		Rays rays(par.HIionisationCrossSection, par.HeIionisationCrossSection, par.HeIIionisationCrossSection,
+		          par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
+		Photochemistry photochemistry(mesh, par.HIionisationCrossSection, par.HeIionisationCrossSection,
+		                              par.HeIIionisationCrossSection);
 
-    std::ofstream outFile(filename.str());
-    if (outFile.is_open()) {
-        for (int iCell = 0; iCell < mesh->numCells; ++iCell) {
-            outFile << mesh->getIndex(iCell) << " ";
-            for (float coord : mesh->cellCoordinates[iCell]) {
-                outFile << coord << " ";
-            }
-            outFile << mesh->getHIIFraction(iCell) << " " << mesh->cellIncomingPhotonRate[iCell] << std::endl;
-        }
-        outFile.close();
-    } else {
-        std::cerr << "Unable to open file " << filename.str() << " for writing." << std::endl;
-    }
+		writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(0) + ".txt", mesh, 0.0);
 
-    std::cout << "Initial conditions printed." << std::endl;
+		std::cout << "Setting up rays..." << std::endl;
+		rays.calculateRays();
+		std::cout << "Setting up rays OK." << std::endl;
+		rays.outputResults(par.outputDirectory + "rays_output_" + formatSnapshotIndex(0) + ".txt");
 
-    double time = 0;
-    double printInterval = timeMax/nOutputs;
-    double TimeNextOutput = printInterval;
+		// Integer step counter avoids round-off drift in the time and output schedule
+		const long nSteps = static_cast<long>(std::ceil(par.timeMax / par.dtime - 1e-9));
+		const double printInterval = par.timeMax / par.nOutputs;
+		int outputIndex = 0;
 
-    int snapshotIndex = 0;
-    std::cout << "Setting up rays..." << std::endl;
-    rays->calculateRays();
-    std::cout << "Setting up rays OK." << std::endl;
+		std::cout << "Starting radiative transfer: " << nSteps << " steps" << std::endl;
+		for (long step = 0; step < nSteps; ++step) {
+			const double time = step * par.dtime;
 
-    std::ostringstream ofName;
-    ofName << oDirectory << "rays_output_" << formatSnapshotIndex(0) << ".txt";
-    std::string ofileName = ofName.str();
-    rays->outputResults(ofileName);
+			photochemistry.storeOldIonisation();
 
-    std::cout << "Starting radiative transfer" << std::endl;
-    while (time < timeMax) {
+			// Predictor: RT with the old ionisation state, then time-averaged HII fraction over the step
+			mesh.resetPhotons();
+			rays.doRadiativeTransfer(time, par.dtime, false);
+			photochemistry.predictIonisation(par.dtime);
 
-    	photochemistry->storeOldIonisation();
+			// Corrector: RT with the predicted HII fraction, then the final update
+			mesh.resetPhotons();
+			rays.doRadiativeTransfer(time, par.dtime, true);
+			photochemistry.evolveIonisation(par.dtime);
 
-        mesh->resetPhotons();
-    	rays->doRadiativeTransfer(time, dtime, false);
-    	photochemistry->predictIonisation(dtime);
-
-        mesh->resetPhotons();
-    	rays->doRadiativeTransfer(time, dtime, true);
-    	photochemistry->evolveIonisation(dtime);
-
-        time += dtime;
-
-        if (time >= TimeNextOutput) {
-            std::cout << "outputIndex = " << (snapshotIndex + 1) << " time = " << time << std::endl;
-
-            const int outputIndex = snapshotIndex + 1;
-            std::ostringstream filename;
-            filename << oDirectory << "HIIfraction_" << formatSnapshotIndex(outputIndex) << ".txt";
-
-            std::ofstream outFile(filename.str());
-            if (outFile.is_open()) {
-
-                outFile << std::setprecision(15) << std::scientific;
-
-                for (int iCell = 0; iCell < mesh->numCells; ++iCell) {
-                    outFile << mesh->getIndex(iCell) << " ";
-                    for (float coord : mesh->cellCoordinates[iCell]) {
-                        outFile << coord << " ";
-                    }
-                    outFile << mesh->getHIIFraction(iCell) << " "
-                            << mesh->getHeIIFraction(iCell) << " "
-                            << mesh->getHeIIIFraction(iCell) << " "
-                            << mesh->cellIncomingPhotonRate[iCell] << " "
-							<< time << std::endl;
-                }
-            } else {
-                std::cerr << "Unable to open file " << filename.str() << " for writing." << std::endl;
-            }
-
-            ++snapshotIndex;
-            TimeNextOutput += printInterval;
-        }
-    }
-  
-	delete mesh;
-	delete rays;
-	delete source;
-	delete photochemistry;
+			const double newTime = (step + 1) * par.dtime;
+			if (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12)) {
+				// Skip output slots that a large dtime jumped over, so outputs stay aligned with time
+				while (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12))
+					++outputIndex;
+				std::cout << "outputIndex = " << outputIndex << " time = " << newTime << std::endl;
+				writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(outputIndex) + ".txt",
+				                     mesh, newTime);
+			}
+		}
+	} catch (const std::exception& e) {
+		std::cerr << "Error: " << e.what() << std::endl;
+		return 1;
+	}
 
 	return 0;
 }
 
-void parseRayParamFile(const std::string& fileName, bool& cosmo, int& nOutputs,
-		double& HIionisationCrossSection, double& HeIionisationCrossSection, double& HeIIionisationCrossSection,
-		double& dustAbsorptionOpacity, double& maxRadius,
-        std::vector<double>& sourceLocation, double& lumTotal, double& timeMax, double& dtime, int64_t& Nside, std::string& initHIIFile,
-        std::string& meshFile, std::string& snapFile, std::string& oDirectory) {
+// Columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate [1/s], time [code units]
+void writeIonisationState(const std::string& fileName, Mesh& mesh, double time) {
+	std::ofstream outFile(fileName);
+	if (!outFile.is_open()) {
+		std::cerr << "Unable to open file " << fileName << " for writing." << std::endl;
+		return;
+	}
 
-    std::ifstream inputFile(fileName);
-    std::string line;
+	outFile << std::setprecision(15) << std::scientific;
+	for (int iCell = 0; iCell < mesh.numCells; ++iCell) {
+		outFile << mesh.getIndex(iCell) << " ";
+		for (float coord : mesh.cellCoordinates[iCell])
+			outFile << coord << " ";
+		outFile << mesh.getHIIFraction(iCell) << " "
+		        << mesh.getHeIIFraction(iCell) << " "
+		        << mesh.getHeIIIFraction(iCell) << " "
+		        << mesh.cellIncomingPhotonRate[iCell] << " "
+		        << time << "\n";
+	}
+}
 
-    if (!inputFile.is_open()) {
-        std::cerr << "Error opening parameter file: " << fileName << std::endl;
-        return;
-    }
+static std::string trim(const std::string& s) {
+	const auto first = s.find_first_not_of(" \t\r");
+	if (first == std::string::npos)
+		return "";
+	const auto last = s.find_last_not_of(" \t\r");
+	return s.substr(first, last - first + 1);
+}
 
-    while (std::getline(inputFile, line)) {
-        std::stringstream ss(line);
-        std::string key;
-        std::string value;
+RunParameters parseRayParamFile(const std::string& fileName) {
+	std::ifstream inputFile(fileName);
+	if (!inputFile.is_open())
+		throw std::runtime_error("Cannot open parameter file: " + fileName);
 
-        if (line.empty() || line[0] == '#') continue;
-        std::getline(ss, key, '=');
-        std::getline(ss, value);
+	RunParameters par;
+	std::string line;
 
-        key.erase(0, key.find_first_not_of(" \t"));
-        key.erase(key.find_last_not_of(" \t") + 1);
+	while (std::getline(inputFile, line)) {
+		line = trim(line);
+		if (line.empty() || line[0] == '#')
+			continue;
 
-        value.erase(0, value.find_first_not_of(" \t"));
-        value.erase(value.find_last_not_of(" \t") + 1);
+		const auto eq = line.find('=');
+		if (eq == std::string::npos) {
+			std::cerr << "Warning: ignoring line without '=' in " << fileName << ": " << line << std::endl;
+			continue;
+		}
+		const std::string key   = trim(line.substr(0, eq));
+		const std::string value = trim(line.substr(eq + 1));
 
-        if (key == "cosmo") {
-            if (value == "true" || value == "1") {
-                cosmo = true;
-            }
-            else if (value == "false" || value == "0") {
-                cosmo = false;
-            }
-            else {
-                throw std::runtime_error("Invalid value for cosmo: " + value);
-            }
-        }
-        else if (key == "nOutputs") {
-        	nOutputs = std::stoi(value);
-        }
-        else if (key == "HIionisationCrossSection") {
-        	HIionisationCrossSection = std::stod(value);
-        }
-        else if (key == "HeIionisationCrossSection") {
-        	HeIionisationCrossSection = std::stod(value);
-        }
-        else if (key == "HeIIionisationCrossSection") {
-        	HeIIionisationCrossSection = std::stod(value);
-        }
-        else if (key == "dustAbsorptionOpacity") {
-        	dustAbsorptionOpacity = std::stod(value);
-        }
-        else if (key == "maxRadius") {
-            maxRadius = std::stod(value);
-        }
-        else if (key == "sourceLocation") {
-            std::stringstream locStream(value);
-            double x, y, z;
-            char comma;
-            locStream >> x >> comma >> y >> comma >> z;
-            sourceLocation = {x, y, z};
-        }
-        else if (key == "lumTotal") {
-            lumTotal = std::stod(value);
-        }
-        else if (key == "timeMax") {
-            timeMax = std::stod(value);
-        }
-        else if (key == "dtime") {
-        	dtime = std::stod(value);
-        }
-        else if (key == "meshFile") {
-            meshFile = value;
-        }
-        else if (key == "snapFile") {
-            snapFile = value;
-        }
-        else if (key == "outputDirectory") {
-            oDirectory = value;
-        }
-        else if (key == "initHIIFile") {
-            initHIIFile = value;
-        }
-        else if (key == "Nside") {
-            Nside = std::stoll(value);
-        }
-    }
+		if (key == "cosmo") {
+			if (value == "true" || value == "1")       par.cosmo = true;
+			else if (value == "false" || value == "0") par.cosmo = false;
+			else throw std::runtime_error("Invalid value for cosmo: " + value);
+		}
+		else if (key == "nOutputs")                   par.nOutputs = std::stoi(value);
+		else if (key == "HIionisationCrossSection")   par.HIionisationCrossSection = std::stod(value);
+		else if (key == "HeIionisationCrossSection")  par.HeIionisationCrossSection = std::stod(value);
+		else if (key == "HeIIionisationCrossSection") par.HeIIionisationCrossSection = std::stod(value);
+		else if (key == "dustAbsorptionOpacity")      par.dustAbsorptionOpacity = std::stod(value);
+		else if (key == "maxRadius")                  par.maxRadius = std::stod(value);
+		else if (key == "sourceLocation") {
+			std::string v = value;
+			std::replace(v.begin(), v.end(), ',', ' ');
+			std::stringstream locStream(v);
+			double x, y, z;
+			if (!(locStream >> x >> y >> z))
+				throw std::runtime_error("Invalid sourceLocation: " + value);
+			par.sourcePosition = {x, y, z};
+		}
+		else if (key == "lumTotal")        par.lumTotal = std::stod(value);
+		else if (key == "timeMax")         par.timeMax = std::stod(value);
+		else if (key == "dtime")           par.dtime = std::stod(value);
+		else if (key == "Nside")           par.Nside = std::stoll(value);
+		else if (key == "meshFile")        par.meshFile = value;
+		else if (key == "snapFile")        par.snapFile = value;
+		else if (key == "outputDirectory") par.outputDirectory = value;
+		else if (key == "initHIIFile")     par.initHIIFile = value;
+		else if (key == "lightcurveFile")  par.lightcurveFile = value;
+		else
+			std::cerr << "Warning: unknown parameter '" << key << "' in " << fileName << " (ignored)" << std::endl;
+	}
+
+	if (!par.outputDirectory.empty() && par.outputDirectory.back() != '/')
+		par.outputDirectory += '/';
+
+	return par;
 }

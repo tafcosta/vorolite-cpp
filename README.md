@@ -4,36 +4,33 @@ VoroLite++ is a C++ tool designed for ray tracing on a Voronoi grid. It performs
   
 ## Requirements
 
-- C++17 or later.
-- HDF5 library (for reading snapshot data).
+- A C++20 compiler.
+- HDF5 with the C++ bindings (for reading snapshot data).
+- chealpix (HEALPix C library), used to weight rays by solid angle.
 
 ## File Structure
 
-- **rayParam.txt**: Parameter file that configures the ray tracing process.
+- **rayParam.txt**: Parameter file that configures the run.
 - **meshFile**: Mesh file containing the Voronoi tessellation indices.
-- **snapFile**: Snapshot file containing the data for ray tracing.
-- **rays_output.txt**: Output file containing list of rays, ray directions and column densities.
-
+- **snapFile**: Arepo snapshot (HDF5) with the gas data.
+- **HIIfraction_NNN.txt**: Ionisation state of every cell at each output.
+- **rays_output_000.txt**: Ray directions, columns and distances after ray set-up.
 
 ## Installation
 
-To compile and run VoroLite++, follow these steps:
-
 1. Clone the repository:
-   - `git clone https://github.com/your_username/vorolite_cpp.git`
-   - `cd vorolite_cpp`
+   - `git clone https://github.com/tafcosta/vorolite-cpp.git`
+   - `cd vorolite-cpp`
 
-2. Ensure you have a C++20 compatible compiler and the required libraries (HDF5) installed.
+2. Compile:
+   - `make`
+   - If HDF5 or chealpix are not in the default locations, pass them in, e.g. `make HDF5_INC=/path/include HDF5_LIB=/path/lib HEALPIX_INC=... HEALPIX_LIB=...`
 
-3. Compile the code:
-   - `g++ -std=c++20 VoroLite.cpp Mesh.cpp Rays.cpp -lhdf5_cpp -lhdf5 -o vorolite`
-
-4. The executable `vorolite` will be created.
-
+3. The executable `vorolite` will be created.
 
 ## Usage
 
-1. **Create a `rayParam.txt` file**: This file contains the parameters required for ray tracing. It should look like the following:
+1. **Create a `rayParam.txt` file**. Lines starting with `#` are comments. Example:
 
 ```txt
 cosmo = false
@@ -41,34 +38,44 @@ nOutputs = 100
 HIionisationCrossSection = 6.3e-18
 HeIionisationCrossSection = 0.0
 HeIIionisationCrossSection = 0.0
+dustAbsorptionOpacity = 0.0
 maxRadius = 0.12
 sourceLocation = 0.5, 0.5, 0.5
 lumTotal = 1.e54
 timeMax  = 2e-6
 dtime    = 5.e-10
-meshFile = /Users/ntc132/eclipse-workspace/VoroLite++/output/tess_005_indices.dat
-snapFile = /Users/ntc132/eclipse-workspace/VoroLite++/output/snap_005.hdf5
-outputDirectory = /Users/ntc132/eclipse-workspace/VoroLite++/outputLight/
+Nside    = 4
+meshFile = /path/to/tess_005_indices.dat
+snapFile = /path/to/snap_005.hdf5
+outputDirectory = /path/to/output/
+# initHIIFile = /path/to/initial_HII.txt
+# lightcurveFile = /path/to/lightcurve.txt
 ```
 
-- `cosmo`: Set to false or 0 if simulation is not cosmological, or true or 1 for a cosmological simulation.
-- `numOutputs`: Number of outputs.
-- `HIionisationCrossSection`: Ionisation cross-section for neutral hydrogen.
-- `HeIionisationCrossSection`: Ionisation cross-section for neutral helium.
-- `HeIIionisationCrossSection`: Ionisation cross-section for singly ionised helium.
-- `maxRadius`: Maximum radius for ray tracing.
-- `sourceLocation`: The starting point of the rays (in x, y, z coordinates).
-- `lumTotal`: Photon injection rate.
+- `cosmo`: `false`/`0` for a non-cosmological run, `true`/`1` for a cosmological one (positions, radii and densities are then converted to physical units using the snapshot's scale factor and Hubble parameter).
+- `nOutputs`: Number of outputs, evenly spaced between 0 and `timeMax`.
+- `HIionisationCrossSection`, `HeIionisationCrossSection`, `HeIIionisationCrossSection`: Photoionisation cross-sections in cm^2 (grey, single frequency). Only hydrogen ionisation is evolved at present; photons absorbed by helium are removed from the rays but do not change the helium state.
+- `dustAbsorptionOpacity`: Dust absorption opacity in cm^2 per gram of gas (dust-to-gas ratio folded in). Default 0.
+- `maxRadius`: Rays are traced from the source out to this distance (code units).
+- `sourceLocation`: Source position (x, y, z) in code units. The source is moved to the centre of its host cell.
+- `lumTotal`: Ionising photon rate in photons/s (constant source).
 - `timeMax`: Final time in code units.
-- `dtime`: Time step
+- `dtime`: Time step in code units.
+- `Nside`: HEALPix resolution used to weight the rays (default 4). A warning is printed if some pixels contain no rays.
 - `meshFile`: Path to the Voronoi mesh file (typically `.dat`).
-- `snapFile`: Path to the snapshot file (typically `.hdf5`).
-- `outputDirectory`: Path to the output file.
-- `initHIIFile` : (optional) Path to HII initialisation file,
+- `snapFile`: Path to the snapshot file (`.hdf5`).
+- `outputDirectory`: Directory for the output files.
+- `initHIIFile` (optional): Initial HII fractions, one line per cell: `ParticleID  snapIndex  xHII`. These also act as a floor (e.g. a UV background).
+- `lightcurveFile` (optional): Two columns, time (code units) and photon rate (photons/s); comma or space separated, `#` comments allowed. When set, it replaces `lumTotal` with a linearly interpolated light curve.
 
-2. **Run the ray tracing**:
+2. **Run**:
 - `./vorolite rayParam.txt`
 
-3. **Output**: The program will generate an output file based on the one given as an input parameter in `rays_param.txt` (`outputFile`), which contains various results, including column densities, line of sight velocity along rays (weighted by column density), total distance travelled by rays, ray directions and number of cells traversed by each ray.
+3. **Output**: Each `HIIfraction_NNN.txt` has one line per cell with the columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate (1/s), time (code units). `rays_output_000.txt` lists, for each ray, its direction, HI column, distance travelled, a flag for problematic rays and the cell it was aimed at.
 
-   
+## Method notes
+
+- One ray is cast from the source's host cell towards the centre of every other cell within `maxRadius`. Rays in the same HEALPix pixel share that pixel's share of the luminosity equally.
+- Transfer along each ray is photon-conserving. A cell only receives photons once light has had time to reach the point where the ray leaves it (evaluated at the middle of each step).
+- Ionisation is advanced with a predictor-corrector scheme: an RT pass with the old state gives a time-averaged HII fraction, and a second RT pass with that fraction gives the final update, using the analytic relaxation towards equilibrium.
+- Star-forming cells are assigned 10^4 K; other cells take their temperature from the snapshot internal energy and the current mean molecular weight.

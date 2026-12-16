@@ -1,0 +1,13 @@
+# Stromgren sphere: 5e48 photons/s into n_H = 1e-3 cm^-3 at 1e4 K. R_s = 5.39 kpc, t_rec = 122 Myr.
+cosmo = false
+nOutputs = 10
+HIionisationCrossSection = 6.3e-18
+maxRadius = 7.5
+sourceLocation = 10.0, 10.0, 10.0
+lumTotal = 5e48
+timeMax  = 0.5
+dtime    = 0.001
+Nside = 4
+meshFile = tests/stromgren/data/tess.dat
+snapFile = tests/stromgren/data/snap.hdf5
+outputDirectory = tests/stromgren/out_stromgren/
