@@ -42,8 +42,10 @@ public:
     std::vector<std::vector<float>> cellVelocities;
     std::vector<std::vector<float>> cellCoordinates;
 
-    std::vector<double> xH_old;
-    std::vector<double> xH_pred;
+    // Ionisation state at the start of the step (old) and averaged over the step (pred), used by the RT passes
+    std::vector<double> xH_old,  xH_pred;    // HII / H
+    std::vector<double> yHe_old, yHe_pred;   // HeII / He
+    std::vector<double> zHe_old, zHe_pred;   // HeIII / He
 
 	std::vector<std::vector<int>> neighbourList;
 	std::vector<int> findHostCellID(const std::vector<double>& target, int cellGuess);

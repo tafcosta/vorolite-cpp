@@ -29,7 +29,7 @@ CPPFLAGS += -I$(HDF5_INC) $(if $(HEALPIX_INC),-I$(HEALPIX_INC))
 LDFLAGS  += -L$(HDF5_LIB) $(if $(HEALPIX_LIB),-L$(HEALPIX_LIB))
 LDLIBS   += -lhdf5_cpp -lhdf5 -lchealpix
 
-SRCS = VoroLite.cpp Mesh.cpp Rays.cpp Photochemistry.cpp Source.cpp SourceVariable.cpp
+SRCS = VoroLite.cpp Mesh.cpp Rays.cpp Photochemistry.cpp Source.cpp SourceVariable.cpp Spectrum.cpp
 OBJS = $(SRCS:.cpp=.o)
 TARGET = vorolite
 
@@ -42,6 +42,15 @@ $(TARGET): $(OBJS)
 	$(CXX) $(CXXFLAGS) $(OMP_CFLAGS) $(CPPFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJS) $(TARGET)
+	rm -f $(OBJS) $(TARGET) tests/unit/test_linear2x2
 
 .PHONY: all clean
+
+# Unit test of the exact helium step
+tests/unit/test_linear2x2: tests/unit/test_linear2x2.cpp Photochemistry.o Mesh.o
+	$(CXX) $(CXXFLAGS) $(OMP_CFLAGS) $(CPPFLAGS) -I. -o $@ $^ $(LDFLAGS) $(LDLIBS) $(OMP_LIBS)
+
+test: tests/unit/test_linear2x2
+	./tests/unit/test_linear2x2
+
+.PHONY: test

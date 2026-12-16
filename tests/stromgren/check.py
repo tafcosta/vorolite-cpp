@@ -2,6 +2,7 @@
 
   python check.py stromgren OUTDIR SNAPFILE   # ionised-volume radius vs R_s (1 - e^{-t/t_rec})^{1/3}
   python check.py front     OUTDIR            # light-limited I-front vs c t
+  python check.py balance   OUTDIR            # photoionisations vs recombinations per species (equilibrium)
 
 Assumes the set-up from make_stromgren.py (n_H = 1e-3 cm^-3, T = 1e4 K, kpc / 1e10 Msun / km/s units).
 The source position is taken as the centre of the source's host cell, read from OUTDIR/log.txt."""
@@ -19,6 +20,20 @@ def outputs(d):
     return sorted(glob.glob(f"{d}/HIIfraction_*.txt"))[1:]
 
 mode, d = sys.argv[1], sys.argv[2]
+
+if mode == "balance":
+    log = open(f"{d}/log.txt").read()
+    num = r"([-\d.e+]+)"
+    p = re.findall(rf"source {num}, absorbed HI {num}, HeI {num}, HeII {num}, escaped at maxRadius {num}", log)[-1]
+    r = re.findall(rf"recombinations/s: HII {num}, HeII {num}, HeIII {num}", log)[-1]
+    src_, aHI, aHeI, aHeII, esc = map(float, p)
+    rHII, rHeII, rHeIII = map(float, r)
+    print(f"photon conservation: (absorbed + escaped) / source = {(aHI + aHeI + aHeII + esc) / src_:.6f}")
+    for name, a, rec in [("HI   (vs HII recombinations)  ", aHI, rHII), ("HeI  (vs HeII recombinations) ", aHeI, rHeII),
+                         ("HeII (vs HeIII recombinations)", aHeII, rHeIII)]:
+        print(f"photoionisations of {name}: ratio = {a / rec:.4f}")
+    sys.exit(0)
+
 src = source_pos(d)
 
 if mode == "stromgren":

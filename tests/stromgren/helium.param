@@ -1,0 +1,15 @@
+# Hydrogen + helium with a power-law spectrum (L_nu ~ nu^-1.5) in three groups, run to ionisation equilibrium.
+cosmo = false
+nOutputs = 6
+maxRadius = 7.5
+sourceLocation = 10.0, 10.0, 10.0
+lumTotal = 5e48
+timeMax  = 1.5
+dtime    = 0.002
+Nside = 4
+frequencyGroups = 13.598, 24.587, 54.418, 1000
+spectrum = powerlaw
+spectralIndex = 1.5
+meshFile = tests/stromgren/data/tess.dat
+snapFile = tests/stromgren/data/snap.hdf5
+outputDirectory = tests/stromgren/out_helium/

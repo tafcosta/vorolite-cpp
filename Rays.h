@@ -10,25 +10,26 @@
 
 #include "Mesh.h"
 #include "Source.h"
+#include "Spectrum.h"
 
 class Rays {
 public:
-	Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, double ionisationCrossSectionHeII,
-	     double dustAbsorptionOpacity, double maxRadius, int64_t Nside, Mesh& mesh, Source& source);
+	Rays(const std::vector<FrequencyGroup>& groups, double dustAbsorptionOpacity, double maxRadius, int64_t Nside,
+	     Mesh& mesh, Source& source);
 	virtual ~Rays() = default;
 
 	Mesh& mesh;
 	Source& source;
 
-	double ionisationCrossSectionHI;
-	double ionisationCrossSectionHeI;
-	double ionisationCrossSectionHeII;
-	double dustAbsorptionOpacity;      // cm^2 per gram of gas (dust-to-gas ratio folded in)
+	std::vector<FrequencyGroup> groups;
+	int nGroups;
+	static constexpr int maxGroups = 32;
 
-	double ionisationCrossSectionHI_inInternalUnits;
-	double ionisationCrossSectionHeI_inInternalUnits;
-	double ionisationCrossSectionHeII_inInternalUnits;
+	double dustAbsorptionOpacity;      // cm^2 per gram of gas (dust-to-gas ratio folded in), same in every group
 	double dustAbsorptionOpacity_inInternalUnits;
+
+	// Per-group cross-sections per unit gas mass in internal units: tau = sigma_int * (density * length)_int
+	std::vector<double> sigmaHI_int, sigmaHeI_int, sigmaHeII_int;
 
 	double maxRadius;
 	int64_t Nside;
@@ -70,10 +71,10 @@ protected:
 	std::vector<std::vector<double>> visitedCellDistance;
 
 	// Work arrays for each transfer sweep
-	std::vector<std::vector<double>> threadIncoming;   // per-thread sums over rays, per cell
-	std::vector<std::vector<double>> threadAbsorbed;
-	std::vector<double> cellOpacity;     // total optical depth per unit column, per cell
-	std::vector<double> cellShareHI, cellShareHeI, cellShareHeII;  // share of absorptions per absorber
+	std::vector<std::vector<double>> threadIncoming;   // per-thread sums over rays: [cell] (all groups)
+	std::vector<std::vector<double>> threadAbsorbed;   // per-thread sums over rays: [cell * nGroups + group]
+	std::vector<double> cellOpacity;     // optical depth per unit column: [cell * nGroups + group]
+	std::vector<double> cellShare;       // share of absorptions taken by HI, HeI, HeII: [(cell * nGroups + group) * 3 + absorber]
 
 	int startCell;
 	std::vector<int> rayTargetCell;

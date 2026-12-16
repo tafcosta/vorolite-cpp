@@ -88,6 +88,10 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
 
     xH_old.resize(numCells, 0.0);
     xH_pred.resize(numCells, 0.0);
+    yHe_old.resize(numCells, 0.0);
+    yHe_pred.resize(numCells, 0.0);
+    zHe_old.resize(numCells, 0.0);
+    zHe_pred.resize(numCells, 0.0);
 
 	// Quantities that do not change during the run, cached per cell
 	const double densityToNumber = unitMass / (unitLength * unitLength * unitLength) / protonMass;

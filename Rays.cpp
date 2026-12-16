@@ -9,21 +9,22 @@
 #include "Rays.h"
 #include "Mesh.h"
 
-Rays::Rays(double ionisationCrossSectionHI, double ionisationCrossSectionHeI, double ionisationCrossSectionHeII,
-           double dustAbsorptionOpacity, double maxRadius, int64_t Nside, Mesh& mesh, Source& source)
-	: mesh(mesh), source(source),
-	  ionisationCrossSectionHI(ionisationCrossSectionHI),
-	  ionisationCrossSectionHeI(ionisationCrossSectionHeI),
-	  ionisationCrossSectionHeII(ionisationCrossSectionHeII),
-	  dustAbsorptionOpacity(dustAbsorptionOpacity),
-	  maxRadius(maxRadius), Nside(Nside)
+Rays::Rays(const std::vector<FrequencyGroup>& groups, double dustAbsorptionOpacity, double maxRadius, int64_t Nside,
+           Mesh& mesh, Source& source)
+	: mesh(mesh), source(source), groups(groups), nGroups(static_cast<int>(groups.size())),
+	  dustAbsorptionOpacity(dustAbsorptionOpacity), maxRadius(maxRadius), Nside(Nside)
 {
+	if (nGroups < 1 || nGroups > maxGroups)
+		throw std::runtime_error("Number of frequency groups must be between 1 and " + std::to_string(maxGroups));
+
 	// Cross-sections per unit gas mass, in internal units, so that tau = sigma_int * (density * length)_int
 	const double perMassToInternal = mesh.unitMass / (mesh.unitLength * mesh.unitLength);
-	ionisationCrossSectionHI_inInternalUnits   = ionisationCrossSectionHI   / mesh.protonMass         * perMassToInternal;
-	ionisationCrossSectionHeI_inInternalUnits  = ionisationCrossSectionHeI  / (4.0 * mesh.protonMass) * perMassToInternal;
-	ionisationCrossSectionHeII_inInternalUnits = ionisationCrossSectionHeII / (4.0 * mesh.protonMass) * perMassToInternal;
-	dustAbsorptionOpacity_inInternalUnits      = dustAbsorptionOpacity                                * perMassToInternal;
+	for (const auto& g : groups) {
+		sigmaHI_int.push_back(  g.sigmaHI   / mesh.protonMass         * perMassToInternal);
+		sigmaHeI_int.push_back( g.sigmaHeI  / (4.0 * mesh.protonMass) * perMassToInternal);
+		sigmaHeII_int.push_back(g.sigmaHeII / (4.0 * mesh.protonMass) * perMassToInternal);
+	}
+	dustAbsorptionOpacity_inInternalUnits = dustAbsorptionOpacity * perMassToInternal;
 
 	sourcePosition = source.getPosition();
 	startCell = mesh.findHostCellID(sourcePosition, -1)[0];
@@ -377,24 +378,14 @@ void Rays::flattenPaths(){
 	std::vector<std::vector<double>>().swap(visitedCellColumn);
 	std::vector<std::vector<double>>().swap(visitedCellDistance);
 
-	cellOpacity.assign(mesh.numCells, 0.0);
-	cellShareHI.assign(mesh.numCells, 0.0);
-	cellShareHeI.assign(mesh.numCells, 0.0);
-	cellShareHeII.assign(mesh.numCells, 0.0);
+	cellOpacity.assign(static_cast<size_t>(mesh.numCells) * nGroups, 0.0);
+	cellShare.assign(static_cast<size_t>(mesh.numCells) * nGroups * 3, 0.0);
 
 	const double mb = nEntries * sizeof(PathEntry) / 1048576.0;
 	std::cout << "Ray paths: " << nEntries << " cell crossings (" << std::fixed << std::setprecision(1)
 	          << static_cast<double>(nEntries) / std::max(nRays, 1) << " per ray, " << mb << " MB)" << std::endl;
 }
 
-// Photon-conserving transfer along every ray, in three passes:
-//   1. per cell: opacity per unit column and how absorptions are shared between HI, HeI, HeII and dust;
-//   2. per ray:  attenuate the photon rate along the path, adding what enters and what is absorbed to
-//                per-thread, per-cell sums (these fit in cache, unlike per-crossing arrays);
-//   3. per cell: add the per-thread sums in thread order.
-// Rays are split statically between threads, so results are reproducible for a given thread count
-// (and differ only at round-off level between thread counts).
-// Luminosity and the light-travel condition are evaluated at the middle of the step.
 // 1 - exp(-tau): a short series for small tau (relative error < tau^4/120 < 1e-14), and 1 - exp(-tau)
 // otherwise (relative error ~1e-16/tau < 1e-13). Both are cheaper than expm1, which dominated the sweep.
 static inline double absorbedFraction(double tau) {
@@ -403,25 +394,40 @@ static inline double absorbedFraction(double tau) {
 	return 1.0 - std::exp(-tau);
 }
 
+// Photon-conserving transfer along every ray, in three passes:
+//   1. per cell and group: opacity per unit column, and how absorptions are shared between HI, HeI, HeII and dust;
+//   2. per ray: attenuate the photon rate of every group along the path, adding what enters and what is absorbed
+//      to per-thread, per-cell sums (these fit in cache, unlike per-crossing arrays);
+//   3. per cell: add the per-thread sums in thread order and split absorptions between absorbers.
+// Rays are split statically between threads, so results are reproducible for a given thread count
+// (and differ only at round-off level between thread counts).
+// Luminosity and the light-travel condition are evaluated at the middle of the step.
 void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 	const int numCells = mesh.numCells;
+	const int G = nGroups;
 
 	#pragma omp parallel for schedule(static)
 	for (int c = 0; c < numCells; c++) {
 		const double xHII = std::clamp(useAverageXH ? mesh.xH_pred[c] : mesh.xH_old[c], 0.0, 1.0);
-		const double yHe  = mesh.getHeIIFraction(c);
-		const double zHe  = mesh.getHeIIIFraction(c);
+		const double yHe  = std::clamp(useAverageXH ? mesh.yHe_pred[c] : mesh.yHe_old[c], 0.0, 1.0);
+		const double zHe  = std::clamp(useAverageXH ? mesh.zHe_pred[c] : mesh.zHe_old[c], 0.0, 1.0 - yHe);
 
-		const double kHI   = ionisationCrossSectionHI_inInternalUnits   * mesh.xHydrogen * (1.0 - xHII);
-		const double kHeI  = ionisationCrossSectionHeI_inInternalUnits  * mesh.yHelium   * (1.0 - yHe - zHe);
-		const double kHeII = ionisationCrossSectionHeII_inInternalUnits * mesh.yHelium   * yHe;
-		const double kDust = dustAbsorptionOpacity_inInternalUnits;    // dust-to-gas ratio is in the opacity
-		const double k     = kHI + kHeI + kHeII + kDust;
+		const double fHI   = mesh.xHydrogen * (1.0 - xHII);
+		const double fHeI  = mesh.yHelium   * (1.0 - yHe - zHe);
+		const double fHeII = mesh.yHelium   * yHe;
 
-		cellOpacity[c]   = k;
-		cellShareHI[c]   = (k > 0.0) ? kHI   / k : 0.0;
-		cellShareHeI[c]  = (k > 0.0) ? kHeI  / k : 0.0;
-		cellShareHeII[c] = (k > 0.0) ? kHeII / k : 0.0;
+		for (int g = 0; g < G; g++) {
+			const double kHI   = sigmaHI_int[g]   * fHI;
+			const double kHeI  = sigmaHeI_int[g]  * fHeI;
+			const double kHeII = sigmaHeII_int[g] * fHeII;
+			const double k     = kHI + kHeI + kHeII + dustAbsorptionOpacity_inInternalUnits;
+
+			const size_t cg = static_cast<size_t>(c) * G + g;
+			cellOpacity[cg]       = k;
+			cellShare[cg * 3 + 0] = (k > 0.0) ? kHI   / k : 0.0;
+			cellShare[cg * 3 + 1] = (k > 0.0) ? kHeI  / k : 0.0;
+			cellShare[cg * 3 + 2] = (k > 0.0) ? kHeII / k : 0.0;
+		}
 	}
 
 	const double tMid = time + 0.5 * dtime;
@@ -434,7 +440,7 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 #endif
 	if (static_cast<int>(threadIncoming.size()) != nThreads) {
 		threadIncoming.assign(nThreads, std::vector<double>(numCells, 0.0));
-		threadAbsorbed.assign(nThreads, std::vector<double>(numCells, 0.0));
+		threadAbsorbed.assign(nThreads, std::vector<double>(static_cast<size_t>(numCells) * G, 0.0));
 	}
 
 	#pragma omp parallel num_threads(nThreads)
@@ -448,36 +454,57 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 		std::fill(incoming.begin(), incoming.end(), 0.0);
 		std::fill(absorbed.begin(), absorbed.end(), 0.0);
 
+		double Ndot[maxGroups];
+
 		#pragma omp for schedule(static)
 		for (int iRay = 0; iRay < nRays; iRay++) {
-			double Ndot = luminosity * rayWeight[iRay];
-			const double NdotNegligible = negligibleFraction * Ndot;
+			double NdotTotal = luminosity * rayWeight[iRay];
+			const double NdotNegligible = negligibleFraction * NdotTotal;
+			for (int g = 0; g < G; g++)
+				Ndot[g] = NdotTotal * groups[g].photonFraction;
+
 			const int64_t end = pathOffset[iRay + 1];
 			int64_t k = pathOffset[iRay];
 
 			for (; k < end; k++) {
 				const PathEntry& e = path[k];
-				if (Ndot <= NdotNegligible || e.distance > lightTravelDistance)
+				if (NdotTotal <= NdotNegligible || e.distance > lightTravelDistance)
 					break;
-				const double Nabs = absorbedFraction(cellOpacity[e.cell] * e.column) * Ndot;
-				incoming[e.cell] += Ndot;
-				absorbed[e.cell] += Nabs;
-				Ndot -= Nabs;
+
+				const size_t cg = static_cast<size_t>(e.cell) * G;
+				incoming[e.cell] += NdotTotal;
+				NdotTotal = 0.0;
+				for (int g = 0; g < G; g++) {
+					const double Nabs = absorbedFraction(cellOpacity[cg + g] * e.column) * Ndot[g];
+					absorbed[cg + g] += Nabs;
+					Ndot[g] -= Nabs;
+					NdotTotal += Ndot[g];
+				}
 			}
-			finalLuminosity[iRay] = (k < end) ? 0.0 : Ndot;
+			finalLuminosity[iRay] = (k < end) ? 0.0 : NdotTotal;
 		}
 
 		#pragma omp for schedule(static)
 		for (int c = 0; c < numCells; c++) {
-			double inc = 0.0, abs = 0.0;
-			for (int t = 0; t < nThreads; t++) {
+			double inc = 0.0;
+			for (int t = 0; t < nThreads; t++)
 				inc += threadIncoming[t][c];
-				abs += threadAbsorbed[t][c];
+
+			double absHI = 0.0, absHeI = 0.0, absHeII = 0.0;
+			for (int g = 0; g < G; g++) {
+				const size_t cg = static_cast<size_t>(c) * G + g;
+				double abs = 0.0;
+				for (int t = 0; t < nThreads; t++)
+					abs += threadAbsorbed[t][cg];
+				absHI   += abs * cellShare[cg * 3 + 0];
+				absHeI  += abs * cellShare[cg * 3 + 1];
+				absHeII += abs * cellShare[cg * 3 + 2];
 			}
+
 			mesh.cellIncomingPhotonRate[c] = inc;
-			mesh.setPhotonAbsorptionRateHI(c,   abs * cellShareHI[c]);
-			mesh.setPhotonAbsorptionRateHeI(c,  abs * cellShareHeI[c]);
-			mesh.setPhotonAbsorptionRateHeII(c, abs * cellShareHeII[c]);
+			mesh.setPhotonAbsorptionRateHI(c,   absHI);
+			mesh.setPhotonAbsorptionRateHeI(c,  absHeI);
+			mesh.setPhotonAbsorptionRateHeII(c, absHeII);
 		}
 	}
 }

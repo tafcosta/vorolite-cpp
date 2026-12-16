@@ -4,6 +4,7 @@
 #include "Rays.h"
 #include "Source.h"
 #include "SourceVariable.h"
+#include "Spectrum.h"
 
 struct RunParameters {
 	bool cosmo = false;
@@ -22,10 +23,13 @@ struct RunParameters {
 	int64_t Nside   = 4;
 
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
+
+	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
 };
 
 RunParameters parseRayParamFile(const std::string& fileName);
 void writeIonisationState(const std::string& fileName, Mesh& mesh, double time);
+void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, double luminosity);
 
 // Wall-clock timer for the run summary
 struct PhaseTimer {
@@ -74,6 +78,14 @@ int main(int argc, char* argv[]) {
 	PhaseTimer tMesh, tSetup, tRT, tChem, tOutput;
 
 	try {
+		const std::vector<FrequencyGroup> groups = Spectrum::buildGroups(par.spectrum, par.HIionisationCrossSection,
+		                                                                 par.HeIionisationCrossSection, par.HeIIionisationCrossSection);
+		Spectrum::printGroups(groups);
+		if (!par.spectrum.groupEdges.empty() && (par.HIionisationCrossSection > 0.0 || par.HeIionisationCrossSection > 0.0
+		                                         || par.HeIIionisationCrossSection > 0.0))
+			std::cout << "Note: frequencyGroups is set, so the *ionisationCrossSection parameters are ignored "
+			             "(cross-sections come from the spectrum)." << std::endl;
+
 		tMesh.begin();
 		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile);
 
@@ -86,10 +98,8 @@ int main(int argc, char* argv[]) {
 
 		tMesh.end();
 
-		Rays rays(par.HIionisationCrossSection, par.HeIionisationCrossSection, par.HeIIionisationCrossSection,
-		          par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
-		Photochemistry photochemistry(mesh, par.HIionisationCrossSection, par.HeIionisationCrossSection,
-		                              par.HeIIionisationCrossSection);
+		Rays rays(groups, par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
+		Photochemistry photochemistry(mesh);
 
 		writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(0) + ".txt", mesh, 0.0);
 
@@ -138,6 +148,7 @@ int main(int argc, char* argv[]) {
 				tOutput.begin();
 				writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(outputIndex) + ".txt",
 				                     mesh, newTime);
+				printPhotonBudget(mesh, rays, photochemistry, source->getLuminosity(time + 0.5 * par.dtime));
 				tOutput.end();
 			}
 		}
@@ -173,6 +184,38 @@ void writeIonisationState(const std::string& fileName, Mesh& mesh, double time) 
 		        << mesh.cellIncomingPhotonRate[iCell] << " "
 		        << time << "\n";
 	}
+}
+
+// Where the source's photons went in the last RT pass, and total recombinations, in photons/s.
+// In ionisation equilibrium, photoionisations of each species balance its recombinations.
+void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, double luminosity) {
+	double absHI = 0.0, absHeI = 0.0, absHeII = 0.0, escaped = 0.0;
+	for (int c = 0; c < mesh.numCells; c++) {
+		absHI   += mesh.getPhotonAbsorptionRateHI(c);
+		absHeI  += mesh.getPhotonAbsorptionRateHeI(c);
+		absHeII += mesh.getPhotonAbsorptionRateHeII(c);
+	}
+	for (int r = 0; r < rays.nRays; r++)
+		escaped += rays.finalLuminosity[r];
+	const auto rec = photochemistry.getRecombinationTotals();
+
+	std::cout << std::scientific << std::setprecision(6)
+	          << "  photons/s: source " << luminosity << ", absorbed HI " << absHI << ", HeI " << absHeI
+	          << ", HeII " << absHeII << ", escaped at maxRadius " << escaped
+	          << ", rest (dust, in transit, empty pixels) " << luminosity - absHI - absHeI - absHeII - escaped << "\n"
+	          << "  recombinations/s: HII " << rec.HII << ", HeII " << rec.HeII << ", HeIII " << rec.HeIII
+	          << std::defaultfloat << std::endl;
+}
+
+static std::vector<double> parseList(const std::string& value) {
+	std::string v = value;
+	std::replace(v.begin(), v.end(), ',', ' ');
+	std::stringstream ss(v);
+	std::vector<double> out;
+	double x;
+	while (ss >> x)
+		out.push_back(x);
+	return out;
 }
 
 static std::string trim(const std::string& s) {
@@ -233,6 +276,11 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "outputDirectory") par.outputDirectory = value;
 		else if (key == "initHIIFile")     par.initHIIFile = value;
 		else if (key == "lightcurveFile")  par.lightcurveFile = value;
+		else if (key == "frequencyGroups")      par.spectrum.groupEdges = parseList(value);
+		else if (key == "spectrum")             par.spectrum.type = value;
+		else if (key == "spectralIndex")        par.spectrum.spectralIndex = std::stod(value);
+		else if (key == "blackbodyTemperature") par.spectrum.blackbodyTemperature = std::stod(value);
+		else if (key == "spectrumFile")         par.spectrum.spectrumFile = value;
 		else
 			std::cerr << "Warning: unknown parameter '" << key << "' in " << fileName << " (ignored)" << std::endl;
 	}
