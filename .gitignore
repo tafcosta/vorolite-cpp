@@ -87,3 +87,4 @@ meshcheck
 
 # local run files (parameter files, job scripts) that should not be committed
 local/
+__pycache__/

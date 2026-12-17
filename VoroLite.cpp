@@ -23,6 +23,10 @@ struct RunParameters {
 	int64_t Nside   = 4;
 	double greyExcessEnergy = 0.0;   // eV deposited per absorption in grey mode (thermal evolution)
 
+	std::string outputFormat  = "text";     // text | hdf5
+	std::string outputSpacing = "linear";   // linear | log
+	double firstOutputTime    = 0.0;        // first output time for log spacing (0: timeMax / 1000)
+
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
 
 	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
@@ -31,6 +35,8 @@ struct RunParameters {
 
 RunParameters parseRayParamFile(const std::string& fileName);
 void writeIonisationState(const std::string& fileName, Mesh& mesh, double time);
+void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double time, bool withCoordinates);
+std::vector<double> makeOutputTimes(const RunParameters& par);
 void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, double luminosity);
 
 // Wall-clock timer for the run summary
@@ -109,7 +115,16 @@ int main(int argc, char* argv[]) {
 		photochemistry.initialiseIonisation();
 		photochemistry.initialiseThermal();
 
-		writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(0) + ".txt", mesh, 0.0);
+		if (par.outputFormat != "text" && par.outputFormat != "hdf5")
+			throw std::runtime_error("Unknown outputFormat '" + par.outputFormat + "' (use text or hdf5)");
+		auto writeOutput = [&](int index, double t) {
+			const std::string base = par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(index);
+			if (par.outputFormat == "hdf5")
+				writeIonisationStateHDF5(base + ".hdf5", mesh, t, index == 0);
+			else
+				writeIonisationState(base + ".txt", mesh, t);
+		};
+		writeOutput(0, 0.0);
 
 		std::cout << "Setting up rays..." << std::endl;
 		tSetup.begin();
@@ -120,8 +135,8 @@ int main(int argc, char* argv[]) {
 
 		// Integer step counter avoids round-off drift in the time and output schedule
 		const long nSteps = static_cast<long>(std::ceil(par.timeMax / par.dtime - 1e-9));
-		const double printInterval = par.timeMax / par.nOutputs;
-		int outputIndex = 0;
+		const std::vector<double> outputTimes = makeOutputTimes(par);
+		size_t nextOutput = 0;
 
 		std::cout << "Starting radiative transfer: " << nSteps << " steps" << std::endl;
 		for (long step = 0; step < nSteps; ++step) {
@@ -152,14 +167,15 @@ int main(int argc, char* argv[]) {
 			tThermal.end();
 
 			const double newTime = (step + 1) * par.dtime;
-			if (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12)) {
-				// Skip output slots that a large dtime jumped over, so outputs stay aligned with time
-				while (newTime >= (outputIndex + 1) * printInterval * (1.0 - 1e-12))
-					++outputIndex;
-				std::cout << "outputIndex = " << outputIndex << " time = " << newTime << std::endl;
+			if (nextOutput < outputTimes.size() && newTime >= outputTimes[nextOutput] * (1.0 - 1e-12)) {
+				// Output times that fall within one step are merged into a single output (numbered by the last)
+				while (nextOutput < outputTimes.size() && newTime >= outputTimes[nextOutput] * (1.0 - 1e-12))
+					++nextOutput;
+				const int outputIndex = static_cast<int>(nextOutput);
+				std::cout << std::defaultfloat << std::setprecision(6)
+				          << "outputIndex = " << outputIndex << " time = " << newTime << std::endl;
 				tOutput.begin();
-				writeIonisationState(par.outputDirectory + "HIIfraction_" + formatSnapshotIndex(outputIndex) + ".txt",
-				                     mesh, newTime);
+				writeOutput(outputIndex, newTime);
 				printPhotonBudget(mesh, rays, photochemistry, source->getLuminosity(time + 0.5 * par.dtime));
 				tOutput.end();
 			}
@@ -175,6 +191,91 @@ int main(int argc, char* argv[]) {
 	          << ", output " << tOutput.seconds << std::endl;
 
 	return 0;
+}
+
+// Output times: nOutputs times up to timeMax, evenly spaced or logarithmically spaced from firstOutputTime
+std::vector<double> makeOutputTimes(const RunParameters& par) {
+	if (par.outputSpacing != "linear" && par.outputSpacing != "log")
+		throw std::runtime_error("Unknown outputSpacing '" + par.outputSpacing + "' (use linear or log)");
+	std::vector<double> t(std::max(par.nOutputs, 1));
+	const int n = static_cast<int>(t.size());
+	if (par.outputSpacing == "linear" || n == 1) {
+		for (int k = 0; k < n; k++)
+			t[k] = par.timeMax * (k + 1) / n;
+	} else {
+		const double t1 = (par.firstOutputTime > 0.0) ? par.firstOutputTime : par.timeMax / 1000.0;
+		if (t1 >= par.timeMax)
+			throw std::runtime_error("firstOutputTime must be smaller than timeMax");
+		for (int k = 0; k < n; k++)
+			t[k] = t1 * std::pow(par.timeMax / t1, static_cast<double>(k) / (n - 1));
+		if (t1 < par.dtime)
+			std::cout << "Warning: firstOutputTime < dtime: the first outputs fall within the first step and are merged" << std::endl;
+	}
+	return t;
+}
+
+// HDF5 output, compressed. Datasets (one value per cell, in the order of Index):
+//   Index (snapshot index of the cell), HI, HeII, HeIII (fractions, single precision; HI rather than HII so that
+//   small neutral fractions keep their precision), IncomingPhotonRate [1/s] (double), Temperature [K] (single);
+//   Coordinates (code units) in the first output only. Attribute Time (code units) on the file.
+void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double time, bool withCoordinates) {
+	const hsize_t n = static_cast<hsize_t>(mesh.numCells);
+	const bool compress = H5Zfilter_avail(H5Z_FILTER_DEFLATE) > 0;
+
+	try {
+		H5::H5File file(fileName, H5F_ACC_TRUNC);
+
+		auto props = [&](int rank, const hsize_t* dims) {
+			H5::DSetCreatPropList pl;
+			if (compress && n > 0) {
+				hsize_t chunk[2] = { std::min<hsize_t>(dims[0], 1 << 18), rank > 1 ? dims[1] : 1 };
+				pl.setChunk(rank, chunk);
+				pl.setShuffle();
+				pl.setDeflate(4);
+			}
+			return pl;
+		};
+		auto write1 = [&](const char* name, const void* data, const H5::PredType& type) {
+			const hsize_t dims[1] = { n };
+			H5::DataSpace space(1, dims);
+			H5::DataSet ds = file.createDataSet(name, type, space, props(1, dims));
+			ds.write(data, type);
+		};
+
+		std::vector<int64_t> index(n);
+		std::vector<float> HI(n), HeII(n), HeIII(n), T(n);
+		std::vector<double> rate(n);
+		for (hsize_t i = 0; i < n; i++) {
+			index[i] = mesh.getIndex(i);
+			HI[i]    = static_cast<float>(1.0 - mesh.getHIIFraction(i));
+			HeII[i]  = static_cast<float>(mesh.getHeIIFraction(i));
+			HeIII[i] = static_cast<float>(mesh.getHeIIIFraction(i));
+			rate[i]  = mesh.cellIncomingPhotonRate[i];
+			T[i]     = static_cast<float>(mesh.getTemperature_in_K(i));
+		}
+		write1("Index", index.data(), H5::PredType::NATIVE_INT64);
+		write1("HI", HI.data(), H5::PredType::NATIVE_FLOAT);
+		write1("HeII", HeII.data(), H5::PredType::NATIVE_FLOAT);
+		write1("HeIII", HeIII.data(), H5::PredType::NATIVE_FLOAT);
+		write1("IncomingPhotonRate", rate.data(), H5::PredType::NATIVE_DOUBLE);
+		write1("Temperature", T.data(), H5::PredType::NATIVE_FLOAT);
+
+		if (withCoordinates) {
+			std::vector<float> xyz(3 * n);
+			for (hsize_t i = 0; i < n; i++)
+				for (int k = 0; k < 3; k++)
+					xyz[3 * i + k] = mesh.cellCoordinates[i][k];
+			const hsize_t dims[2] = { n, 3 };
+			H5::DataSpace space(2, dims);
+			H5::DataSet ds = file.createDataSet("Coordinates", H5::PredType::NATIVE_FLOAT, space, props(2, dims));
+			ds.write(xyz.data(), H5::PredType::NATIVE_FLOAT);
+		}
+
+		H5::Attribute at = file.createAttribute("Time", H5::PredType::NATIVE_DOUBLE, H5::DataSpace(H5S_SCALAR));
+		at.write(H5::PredType::NATIVE_DOUBLE, &time);
+	} catch (H5::Exception& e) {
+		std::cerr << "Unable to write " << fileName << ": " << e.getDetailMsg() << std::endl;
+	}
 }
 
 // Columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate [1/s], time [code units], temperature [K]
@@ -309,6 +410,9 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "minimumTemperature")     par.temperature.minimumTemperature = std::stod(value);
 		else if (key == "greyExcessEnergy")       par.greyExcessEnergy = std::stod(value);
 		else if (key == "initialIonisation")      par.temperature.initialIonisation = value;
+		else if (key == "outputFormat")           par.outputFormat = value;
+		else if (key == "outputSpacing")          par.outputSpacing = value;
+		else if (key == "firstOutputTime")        par.firstOutputTime = std::stod(value);
 		else
 			std::cerr << "Warning: unknown parameter '" << key << "' in " << fileName << " (ignored)" << std::endl;
 	}

@@ -1,120 +1,157 @@
 # VoroLite++
 
-VoroLite++ is a C++ tool designed for ray tracing on a Voronoi grid. It performs ray tracing calculations and returns valuable information, including column densities and lists of densities along the rays. The tool works with Arepo snapshot files and requires a parameter file to configure the ray tracing process.
-  
+VoroLite++ is a C++ tool for radiative transfer on a Voronoi grid. It traces rays from a point source, such as an AGN, through the cells of an Arepo snapshot and follows the time-dependent ionisation of hydrogen and helium. The gas temperature can either be kept fixed or evolved with photoheating and cooling. The tool works with Arepo snapshot files and requires a parameter file to configure the run.
+
+This branch contains the radiative transfer code. The original ray tracing tool for column densities is on the `main` branch.
+
 ## Requirements
 
 - A C++20 compiler.
-- HDF5 with the C++ bindings (for reading snapshot data).
-- chealpix (HEALPix C library), used to weight rays by solid angle.
+- HDF5 library with C++ bindings (for reading snapshot data).
+- chealpix (HEALPix C library, for weighting the rays by solid angle).
+- OpenMP (optional, used by default).
+- Python 3 with numpy, scipy and h5py (only for the tests).
 
 ## File Structure
 
 - **rayParam.txt**: Parameter file that configures the run.
-- **meshFile**: Mesh file containing the Voronoi tessellation indices.
+- **meshFile**: Mesh file containing the Voronoi tessellation indices, written by Arepo alongside the snapshot.
 - **snapFile**: Arepo snapshot (HDF5) with the gas data.
-- **HIIfraction_NNN.txt**: Ionisation state of every cell at each output.
-- **rays_output_000.txt**: Ray directions, columns and distances after ray set-up.
+- **HIIfraction_NNN.txt**: Output files with the ionisation state and temperature of every cell.
+- **rays_output_000.txt**: Output file with the list of rays, ray directions, column densities and distances.
+- **analysis/**: Python scripts to read the outputs, make maps, phase diagrams and videos.
+- **tests/**: Test problems with analytic or reference solutions, and a unit test.
 
 ## Installation
 
+To compile and run VoroLite++, follow these steps:
+
 1. Clone the repository:
-   - `git clone https://github.com/tafcosta/vorolite-cpp.git`
+   - `git clone -b dev/radiative-transfer https://github.com/tafcosta/vorolite-cpp.git`
    - `cd vorolite-cpp`
 
-2. Compile:
+2. Compile the code:
    - `make`
-   - If HDF5 or chealpix are not in the default locations, pass them in, e.g. `make HDF5_INC=/path/include HDF5_LIB=/path/lib HEALPIX_INC=... HEALPIX_LIB=...`
-   - If linking fails with undefined `ff...` symbols, your chealpix was built with FITS support: `make HEALPIX_LIBS="-lchealpix -lcfitsio"`.
-   - To check a Voronoi mesh file against its snapshot before a run: `make meshcheck`, then `./meshcheck snapshot.hdf5 mesh_indices.dat [cx cy cz radius]`.
-   - OpenMP is on by default. On macOS, Apple clang needs `brew install libomp`; or build single-threaded with `make OPENMP=0`.
+   - If HDF5 or chealpix are not in the default locations: `make HDF5_INC=/path/include HDF5_LIB=/path/lib HEALPIX_INC=/path/include HEALPIX_LIB=/path/lib`
+   - If linking fails with undefined `ff...` symbols, chealpix was built with FITS support: `make HEALPIX_LIBS="-lchealpix -lcfitsio"`. This is added automatically if a cfitsio module is loaded.
+   - To compile without OpenMP: `make OPENMP=0`. On macOS, OpenMP with Apple clang needs `brew install libomp`.
+   - On clusters, loading the compiler, HDF5, HEALPix and cfitsio modules is usually enough for `make` to find everything.
 
 3. The executable `vorolite` will be created.
 
+4. Optional:
+   - `make meshcheck` builds a tool to check a Voronoi mesh file against its snapshot (see below).
+   - `make test` runs the unit test of the helium solver.
+
 ## Usage
 
-1. **Create a `rayParam.txt` file**. Lines starting with `#` are comments. Example:
+1. **Check the mesh file** (recommended for a new snapshot): Run
+
+   - `./meshcheck snapshot.hdf5 mesh_indices.dat [cx cy cz radius]`
+
+   This reads the whole mesh file and checks that it parses cleanly to its end, that all faces refer to cells in the snapshot, and that every cell appears in at least one face. The optional centre and radius restrict the checks on cells to the region of the run (use 1.2 times `maxRadius`). It should end with "RESULT: mesh file looks complete and consistent with the snapshot".
+
+2. **Create a `rayParam.txt` file**: This file contains the parameters for the run. Lines starting with `#` are comments, and unknown parameters produce a warning. It should look like the following:
 
 ```txt
 cosmo = false
-nOutputs = 100
-HIionisationCrossSection = 6.3e-18
-HeIionisationCrossSection = 0.0
-HeIIionisationCrossSection = 0.0
-dustAbsorptionOpacity = 0.0
-maxRadius = 0.12
-sourceLocation = 0.5, 0.5, 0.5
-lumTotal = 1.e54
-timeMax  = 2e-6
-dtime    = 5.e-10
-Nside    = 4
-meshFile = /path/to/tess_005_indices.dat
-snapFile = /path/to/snap_005.hdf5
-outputDirectory = /path/to/output/
-# initHIIFile = /path/to/initial_HII.txt
-# lightcurveFile = /path/to/lightcurve.txt
-
-# Optional: how cell temperatures are set (default: fixed from the snapshot)
-# temperatureMode = snapshot
-# starFormingTemperature = 1e4
-
-# Optional: evolve temperatures with photoheating and primordial cooling
-# thermalEvolution = true
-
-# Optional: multi-frequency transfer with hydrogen and helium (replaces the cross-sections above)
-# frequencyGroups = 13.598, 24.587, 54.418, 1000
-# spectrum = powerlaw
-# spectralIndex = 1.5
+sourceLocation = 10.0, 10.0, 10.0
+maxRadius = 2.0
+Nside = 16
+lumTotal = 5e54
+frequencyGroups = 13.598, 24.587, 54.418, 1000
+spectrum = powerlaw
+spectralIndex = 1.5
+timeMax = 1e-4
+dtime = 2e-7
+nOutputs = 10
+meshFile = ./output/voronoi_mesh_010_indices.dat
+snapFile = ./output/snap_010.hdf5
+outputDirectory = ./rt_output/
 ```
 
-- `cosmo`: `false`/`0` for a non-cosmological run, `true`/`1` for a cosmological one (positions, radii and densities are then converted to physical units using the snapshot's scale factor and Hubble parameter).
-- `nOutputs`: Number of outputs, evenly spaced between 0 and `timeMax`.
-- `HIionisationCrossSection`, `HeIionisationCrossSection`, `HeIIionisationCrossSection`: Photoionisation cross-sections in cm^2 for a single grey frequency group. Ignored when `frequencyGroups` is set.
-- `dustAbsorptionOpacity`: Dust absorption opacity in cm^2 per gram of gas (dust-to-gas ratio folded in). Default 0.
-- `maxRadius`: Rays are traced from the source out to this distance (code units).
-- `sourceLocation`: Source position (x, y, z) in code units. The source is moved to the centre of its host cell.
-- `lumTotal`: Ionising photon rate in photons/s (constant source).
-- `timeMax`: Final time in code units.
-- `dtime`: Time step in code units.
-- `Nside`: HEALPix resolution used to weight the rays (default 4). A warning is printed if some pixels contain no rays.
-- `meshFile`: Path to the Voronoi mesh file (typically `.dat`).
-- `snapFile`: Path to the snapshot file (`.hdf5`).
-- `outputDirectory`: Directory for the output files.
-- `initHIIFile` (optional): Initial HII fractions, one line per cell: `ParticleID  snapIndex  xHII`. These also act as a floor (e.g. a UV background).
-- `lightcurveFile` (optional): Two columns, time (code units) and photon rate (photons/s); comma or space separated, `#` comments allowed. When set, it replaces `lumTotal` with a linearly interpolated light curve.
-- `temperatureMode` (optional): how cell temperatures are set. They are not evolved by the radiation.
-  - `snapshot` (default): computed once from the snapshot internal energy, with the mean molecular weight from the snapshot's `ElectronAbundance` (mu = 4 / (1 + 3X + 4X n_e/n_H), as in Arepo), then held fixed. If the snapshot has no `ElectronAbundance`, `meanMolecularWeight` is used (default: neutral gas, 1.22).
-  - `constant`: `constantTemperature` K in every cell (default 1e4).
-  - `currentMu`: recomputed from the internal energy with the current ionisation state. This was the behaviour before December 2026; with fixed internal energy, gas cools as it ionises (by about 2x for full H ionisation), so it is kept only for comparison.
-- `thermalEvolution` (optional, default false): evolve each cell's internal energy with photoheating and primordial H/He cooling. `temperatureMode` (`snapshot` or `constant`) then sets only the initial temperature. Star-forming cells stay at `starFormingTemperature`.
-- `coolingBaseline` (optional, default true): with thermal evolution, add each cell's initial cooling rate as a constant background heating term. This stands in for heating already present in the simulation (e.g. a UV background), so gas the source never reaches keeps its snapshot temperature. Set to false for pure cooling.
-- `initialIonisation` (optional): `neutral` (hydrogen at 1e-10 or `initHIIFile`, helium neutral) or `cie` (collisional ionisation equilibrium at each cell's initial temperature, never below `initHIIFile`). Default: `cie` with thermal evolution, `neutral` without. Use `cie` for hot gas: starting hot gas neutral makes it radiate spuriously while it ionises.
-- `minimumTemperature` (optional, default 10 K): temperature floor with thermal evolution.
-- `greyExcessEnergy` (optional): heating per absorption in eV for a single grey group (with frequency groups this comes from the spectrum).
-- `starFormingTemperature` (optional): temperature of cells with SFR > 0 in modes `snapshot` and `currentMu` (default 1e4 K).
-- `meanMolecularWeight` (optional): mean molecular weight for mode `snapshot` when the snapshot has no `ElectronAbundance`.
-- `frequencyGroups` (optional): Group edges in eV, increasing; N edges give N-1 groups (at most 32). Put edges at the ionisation thresholds (13.598, 24.587, 54.418 eV); a warning is printed if a group straddles one. `lumTotal` (or the light curve) is then the total ionising photon rate over all groups.
-- `spectrum`: Source spectrum used to split photons between groups and to average the cross-sections: `powerlaw` (default), `blackbody` or `file`. The shape is fixed in time; a light curve scales its normalisation.
-- `spectralIndex`: For `powerlaw`, alpha in L_nu ∝ nu^-alpha (default 1.5).
-- `blackbodyTemperature`: For `blackbody`, temperature in K (default 1e5).
-- `spectrumFile`: For `file`, two columns: photon energy (eV) and L_nu (any units), log-log interpolated, zero outside the table.
+Lengths, positions and times are in the code units of the snapshot. Default values are given in brackets.
 
-2. **Run**:
+**Domain and time stepping**
+
+- `cosmo`: Set to `false` for a non-cosmological run, `true` for a cosmological one. In a cosmological run, `sourceLocation` and `maxRadius` are given in comoving code units and converted to physical units with the scale factor and Hubble parameter of the snapshot (`false`).
+- `sourceLocation`: Position of the source (x, y, z). The source is moved to the centre of its host cell (0.5, 0.5, 0.5).
+- `maxRadius`: Rays are traced out to this distance. Cells out to 1.2 times `maxRadius` are read in. The number of rays equals the number of cells in this region, so `maxRadius` sets the memory and run time.
+- `Nside`: HEALPix resolution used to weight the rays by solid angle. Each of the 12 Nside^2 pixels should contain several rays; a warning is printed if some are empty (4).
+- `timeMax`: Duration of the run.
+- `dtime`: Time step. An ionisation front can move by at most about one cell per step along a ray, so `dtime` should be smaller than the cell size divided by the front speed. Light travel time is taken into account, so `dtime` should also be small compared with the light crossing time of the region if the early evolution matters.
+- `nOutputs`: Number of outputs (100).
+- `outputSpacing`: `linear` spaces the outputs evenly up to `timeMax`. `log` spaces them logarithmically from `firstOutputTime` to `timeMax`, which suits videos of an ionisation front (`linear`).
+- `firstOutputTime`: Time of the first output for `outputSpacing = log` (`timeMax`/1000). Output times that fall within the same time step are merged into one output.
+- `outputFormat`: `text` or `hdf5`. HDF5 files are compressed and about ten times smaller (`text`).
+
+**Source**
+
+- `lumTotal`: Ionising photon rate of the source in photons/s, summed over all frequency groups.
+- `lightcurveFile`: File with two columns, time (code units) and photon rate (photons/s). If set, it replaces `lumTotal`, interpolating linearly between the entries (not set).
+- `frequencyGroups`: Edges of the frequency groups in eV. N edges give N-1 groups (at most 32). The edges should be placed at the ionisation thresholds of HI, HeI and HeII (13.598, 24.587 and 54.418 eV); a warning is printed if a group contains a threshold. Without this parameter, a single grey group is used with the cross-sections below (not set).
+- `spectrum`: Source spectrum, used to split photons between the groups and to average the cross-sections over each group: `powerlaw`, `blackbody` or `file`. The shape of the spectrum is fixed in time; a light curve only changes its normalisation (`powerlaw`).
+- `spectralIndex`: Index alpha of the power law, L_nu ~ nu^-alpha (1.5).
+- `blackbodyTemperature`: Temperature of the blackbody in K (1e5).
+- `spectrumFile`: For `spectrum = file`, two columns: photon energy in eV and L_nu in any units (not set).
+- `HIionisationCrossSection`, `HeIionisationCrossSection`, `HeIIionisationCrossSection`: Cross-sections in cm^2 for a single grey group. Ignored if `frequencyGroups` is set (0).
+- `greyExcessEnergy`: Energy in eV deposited as heat per absorption for a single grey group, used with thermal evolution (0).
+- `dustAbsorptionOpacity`: Dust opacity in cm^2 per gram of gas, with the dust-to-gas ratio included. The same value is used in all groups (0).
+
+**Initial state and temperature**
+
+- `initHIIFile`: Initial HII fractions, one line per cell: `ParticleID snapIndex xHII`. These values also act as a floor, e.g. for a UV background (not set).
+- `initialIonisation`: `neutral` starts hydrogen at the values from `initHIIFile` (or 1e-10) and helium neutral. `cie` starts every cell in collisional ionisation equilibrium at its initial temperature, never below `initHIIFile`. `cie` should be used for hot gas (`cie` with thermal evolution, `neutral` otherwise).
+- `temperatureMode`: How the cell temperatures are set. `snapshot` computes them once from the internal energy, with the mean molecular weight from `ElectronAbundance` in the snapshot. `constant` uses `constantTemperature` in every cell. `currentMu` recomputes them from the internal energy and the current ionisation state; with fixed internal energy, gas then cools as it is ionised, so this mode is kept only for comparison (`snapshot`).
+- `constantTemperature`: Temperature in K for `temperatureMode = constant` (1e4).
+- `starFormingTemperature`: Temperature in K of star-forming cells (1e4).
+- `meanMolecularWeight`: Mean molecular weight used in `snapshot` mode if the snapshot has no `ElectronAbundance` (neutral gas, 1.22).
+- `thermalEvolution`: Set to `true` to evolve the temperature with photoheating and cooling. The temperature mode then only sets the initial temperature. Star-forming cells keep `starFormingTemperature` (`false`).
+- `coolingBaseline`: With thermal evolution, the initial cooling rate of each cell is added as a constant heating term. This stands in for the heating already present in the simulation, so that gas not reached by the source keeps its temperature (`true`).
+- `minimumTemperature`: Temperature floor in K with thermal evolution (10).
+
+**Files**
+
+- `meshFile`: Path to the Voronoi mesh file (typically `.dat`). Files with 32-bit and 64-bit cell IDs are both recognised.
+- `snapFile`: Path to the snapshot file (typically `.hdf5`). The snapshot needs `Coordinates`, `Velocities`, `Density`, `Masses`, `InternalEnergy` and `ParticleIDs` for the gas. `StarFormationRate` and `ElectronAbundance` are used if present.
+- `outputDirectory`: Directory for the output files. It has to exist.
+
+3. **Run the code**:
 - `OMP_NUM_THREADS=16 ./vorolite rayParam.txt`
-- A timing summary (reading, ray set-up, transfer, ionisation, output) is printed at the end.
 
-3. **Output**: At each output the log also prints a photon budget: the source photon rate, photons absorbed by HI, HeI and HeII, photons escaping at `maxRadius`, the remainder (dust, photons still in transit behind the light front, empty HEALPix pixels), and total recombination rates. In ionisation equilibrium, photoionisations of HI, HeI and HeII balance HII, HeII and HeIII recombinations respectively.
+4. **Output**:
+- Each `HIIfraction_NNN.txt` file has one line per cell with the columns: cell index, x, y, z, HII fraction (HII/H), HeII fraction (HeII/He), HeIII fraction (HeIII/He), incoming photon rate (1/s), time (code units), temperature (K). `HIIfraction_000.txt` is the initial state.
+- With `outputFormat = hdf5`, each `HIIfraction_NNN.hdf5` file contains the datasets `Index` (cell index in the snapshot), `HI` (neutral hydrogen fraction), `HeII`, `HeIII`, `IncomingPhotonRate` (1/s), `Temperature` (K), and the attribute `Time`. The neutral fraction is stored instead of the HII fraction so that small neutral fractions keep their precision in single precision. The cell positions (`Coordinates`) are only stored in `HIIfraction_000.hdf5`.
+- `rays_output_000.txt` lists, for each ray, its direction (theta, phi), the initial HI column density out to `maxRadius` (cm^-2), its length, a flag for rays that ran into problems, and the cell it was aimed at.
+- At the start, the log reports the frequency groups with their cross-sections and heating energies, how the temperatures were set, the number of cells and ray crossings with the memory they take, and any warnings. At each output it reports the photon budget (photons absorbed by HI, HeI and HeII, and photons escaping at `maxRadius`) and the total recombination rates. In ionisation equilibrium, the photoionisations of each species balance its recombinations. A timing summary is printed at the end.
 
-   Each `HIIfraction_NNN.txt` has one line per cell with the columns: cell index, x, y, z, xHII, xHeII, xHeIII, incoming photon rate (1/s), time (code units), temperature (K). `rays_output_000.txt` lists, for each ray, its direction, initial HI column out to `maxRadius` (cm^-2), distance travelled, a flag for problematic rays and the cell it was aimed at.
+## Analysis
 
-## Method notes
+The scripts in `analysis/` read text or HDF5 outputs (`read_vorolite.py` does the reading) and take the snapshot where they need velocities, masses or densities. Run any of them with `-h` for the options.
 
-- One ray is cast from the source's host cell towards the centre of every other cell within `maxRadius`. Rays in the same HEALPix pixel share that pixel's share of the luminosity equally.
-- Ray paths are traced once and stored as one flat array (about 16 bytes per cell crossing); the set-up prints how many crossings there are and how much memory they take.
-- Rays, and cells in the ionisation update, are shared between OpenMP threads. Each thread keeps its own per-cell photon sums (16 bytes per cell per thread), added in a fixed order, so results are reproducible for a given thread count and differ only at round-off level between thread counts.
-- Transfer along each ray is photon-conserving. A cell only receives photons once light has had time to reach the point where the ray leaves it (evaluated at the middle of each step).
-- Frequency groups: photons are split between groups according to the spectrum, and each group uses photon-weighted mean cross-sections from the Verner et al. (1996) fits. The groups and their cross-sections are printed at start-up. Dust opacity is the same in every group. Without `frequencyGroups`, a single grey group with the given cross-sections is used.
-- Hydrogen and helium (HI/HII, HeI/HeII/HeIII) are evolved with a predictor-corrector scheme: an RT pass with the old state gives the state averaged over the step, and a second RT pass with that state gives the final update. Over a step the electron density and photoionisation rates are held fixed, which makes the network linear, so it is solved exactly (scalar relaxation for hydrogen, a 2x2 matrix exponential for helium).
-- Rates: case B recombination for HII, HeII and HeIII (Hui & Gnedin 1997), HeII dielectronic recombination and collisional ionisation (Cen 1992). Recombination photons are not followed (on-the-spot approximation). Helium starts neutral; only hydrogen has an initial/floor file (`initHIIFile`).
-- Temperatures are fixed for the run (see `temperatureMode`) unless `thermalEvolution` is on; the start-up log reports how they were set and their range.
-- Thermal evolution: photoheating uses the mean photon energy above threshold per absorption for each group and absorber (from the spectrum). Cooling includes collisional ionisation and excitation, recombination, HeII dielectronic recombination and bremsstrahlung for H and He (Cen 1992; Katz, Weinberg & Hernquist 1996), tabulated in temperature, plus Compton cooling off the CMB in cosmological runs. Metal-line cooling is not included. Each step, after the ionisation update, the internal energy is advanced with a backward-Euler (implicit) solve using the step-averaged ionisation state, which is stable for any step and relaxes to thermal equilibrium over long steps. The temperature then follows from the energy and the current mean molecular weight. Gas does not move, so heated gas cannot expand.
+- `make_video.py`: Video of a slice through the source, one frame per output (neutral fraction, HII or HeIII fraction, temperature or photon rate). Uses ffmpeg if available, otherwise writes a GIF.
+- `plot_output.py`: Slices through the source and radial profiles.
+- `phase_diagram.py`: Density-temperature diagrams coloured by ionisation, for all gas and for outflowing gas.
+- `outflow_phases.py`: Share of cool neutral, cool photoionised and hot gas in each velocity bin of the outflow, and their density distributions.
+- `outflow_map.py`: Slice showing where the outflow is and which part is photoionised by the source.
+- `cool_phases.py`, `velocity_plot.py`: Velocity, density and distance distributions of the cool ionised and cool neutral gas.
+
+For example:
+
+- `python analysis/make_video.py rt_output/ --centre 10 10 10 --field xHI --width 4`
+
+## Tests
+
+The tests in `tests/stromgren` create a small synthetic snapshot and compare the results with analytic or reference solutions: a Strömgren sphere, an ionisation front limited by the speed of light, helium ionisation equilibrium, cooling of hot gas compared with a high-accuracy integration, and photoheating by a blackbody source. Each takes a few seconds. See `tests/stromgren/README.md` for how to run them. `make test` runs the unit test of the helium solver.
+
+## Notes
+
+- One ray is cast from the source towards the centre of each cell within `maxRadius`. The luminosity is shared equally between the HEALPix pixels, and within each pixel equally between its rays. The paths of the rays through the mesh are traced once at the start and stored (about 16 bytes per cell crossed).
+- The faces of a cell are the planes halfway between its centre and the centres of its neighbours, so only the neighbour list is needed from the mesh file.
+- The transfer is photon-conserving, so the ionisation rates are correct even in optically thick cells. A cell only receives photons once light from the source has reached it.
+- Hydrogen and helium are evolved with a predictor-corrector scheme. Within each step the electron density and photoionisation rates are kept fixed, so the ionisation equations are linear and are solved exactly.
+- With thermal evolution, the internal energy is updated implicitly, which is stable for any time step. Cooling includes collisional ionisation and excitation, recombination, dielectronic recombination and bremsstrahlung for hydrogen and helium, and Compton cooling in cosmological runs.
+- Cross-sections are from Verner et al. (1996), recombination rates from Hui & Gnedin (1997), and collisional rates and cooling from Cen (1992) and Katz, Weinberg & Hernquist (1996). Recombination radiation is absorbed on the spot.
+- Metal-line cooling is not included, so with thermal evolution metal-rich gas between about 1e4 and 1e7 K will be too hot.
+- The gas does not move during the run, so the results apply to times shorter than the dynamical time of the gas.
+- The region of the run should not cross the edge of the box.
