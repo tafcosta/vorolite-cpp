@@ -216,6 +216,9 @@ html = r"""<!DOCTYPE html>
   <span class="key" style="background:#ff9e2c"></span><span id="frontkey"><label><input id="showFront" type="checkbox"> edge of the lit region</label></span>
   <span id="cloudkey"><span class="key" style="background:#7d93b8"></span><label><input id="showClouds" type="checkbox" checked> <span id="cloudlabel">dense clouds</span></label></span></div>
  <div id="densekey" style="margin-top:6px; display:none"><span class="key" style="background:#9aa4b2;margin-left:0"></span><label><input id="showDense" type="checkbox" checked> the rest of the cool gas (it casts the shadows)</label></div>
+ <div id="cloudctl" style="margin-top:6px">clouds: opacity <input id="opacity" type="range" min="0.05" max="1" step="0.05" value="0.5" style="width:90px">
+  <label style="margin-left:10px"><input id="wedge" type="checkbox" checked> cut away a wedge</label>
+  <input id="wedgeAngle" type="range" min="20" max="180" step="5" value="90" style="width:90px"> <span id="wedgeDeg">90&deg;</span></div>
  <div id="cbar" style="margin-top:6px; display:none">v<sub>r</sub> <span id="cbmin"></span>
   <span id="cbgrad" style="display:inline-block; width:160px; height:10px; vertical-align:middle; border-radius:2px"></span>
   <span id="cbmax"></span> km/s</div>
@@ -231,7 +234,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 const D = __DATA__;
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.localClippingEnabled = true;
 renderer.setPixelRatio(window.devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0d1117);
@@ -315,7 +318,30 @@ const dense = makeMesh(D.dense, denseMat);
 if (dense) { scene.add(dense); document.getElementById('densekey').style.display = 'block'; }
 document.getElementById('showDense').onchange = e => { if (dense) dense.visible = e.target.checked; };
 const clouds = makeMesh(D.clouds, cloudMat);
-if (clouds) scene.add(clouds); else document.getElementById('cloudkey').style.display = 'none';
+if (clouds) scene.add(clouds); else { document.getElementById('cloudkey').style.display = 'none'; document.getElementById('cloudctl').style.display = 'none'; }
+
+// Cloud opacity, and a wedge cut out of the clouds (between two vertical planes through the AGN) to see inside
+function setOpacity(v) {
+  cloudMat.opacity = v; cloudMat.transparent = v < 1; cloudMat.depthWrite = v >= 1; cloudMat.needsUpdate = true;
+  denseMat.opacity = 0.5 * v; denseMat.needsUpdate = true;
+}
+const opacityInput = document.getElementById('opacity');
+opacityInput.oninput = () => setOpacity(+opacityInput.value); setOpacity(+opacityInput.value);
+const planeA = new THREE.Plane(), planeB = new THREE.Plane();
+function setWedge() {
+  const on = document.getElementById('wedge').checked, deg = +document.getElementById('wedgeAngle').value;
+  document.getElementById('wedgeDeg').innerHTML = deg + '&deg;';
+  // the wedge opens towards the camera's starting direction, symmetric about it
+  const h = deg / 2 * Math.PI / 180, c = Math.atan2(-2.2, 2.6);
+  planeA.setFromNormalAndCoplanarPoint(new THREE.Vector3(Math.sin(c - h), -Math.cos(c - h), 0), new THREE.Vector3());
+  planeB.setFromNormalAndCoplanarPoint(new THREE.Vector3(-Math.sin(c + h), Math.cos(c + h), 0), new THREE.Vector3());
+  for (const m of [cloudMat, denseMat]) {
+    m.clippingPlanes = on ? (deg <= 180 ? [planeA, planeB] : []) : [];
+    m.clipIntersection = true; m.needsUpdate = true;
+  }
+}
+document.getElementById('wedge').onchange = setWedge;
+document.getElementById('wedgeAngle').oninput = setWedge; setWedge();
 document.getElementById('showClouds').onchange = e => { if (clouds) clouds.visible = e.target.checked; };
 
 const agn = new THREE.Mesh(new THREE.SphereGeometry(0.012 * D.rmax, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
