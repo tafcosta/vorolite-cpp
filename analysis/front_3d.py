@@ -4,7 +4,9 @@
 
 The surface drawn is the boundary of the region the AGN light has reached (cells with any incoming photons), so it
 shows the light front early on and, later, the shadows the clouds cast behind them as tunnels in that surface.
-With --snap, the dense clouds (gas above the --cloud-percentile of density in the region) are drawn as well.
+With --snap, clouds are drawn as well: either the dense gas (--clouds dense: density above --cloud-percentile), or
+only the outflowing cloudlets (--clouds outflow: cool gas, T < --tcut, moving outwards faster than --vmin),
+coloured by radial velocity.
 The page loads three.js from a CDN, so it needs an internet connection when opened. Needs scikit-image.
 """
 import argparse
@@ -24,7 +26,12 @@ p = argparse.ArgumentParser()
 p.add_argument("outdir")
 p.add_argument("--centre", type=float, nargs=3, required=True)
 p.add_argument("--snap", default=None, help="snapshot, to draw the dense clouds")
+p.add_argument("--clouds", choices=["dense", "outflow"], default="dense",
+               help="dense: gas above --cloud-percentile in density; outflow: cool gas moving outwards, coloured by v_r")
 p.add_argument("--cloud-percentile", type=float, default=95.0, help="density percentile that defines a cloud")
+p.add_argument("--vmin", type=float, default=50.0, help="outflow: radial velocity above this (km/s)")
+p.add_argument("--vmax", type=float, default=500.0, help="outflow: top of the colour scale (km/s)")
+p.add_argument("--tcut", type=float, default=2e4, help="outflow: cool gas is below this temperature (K)")
 p.add_argument("--nframes", type=int, default=8, help="number of outputs shown, spread over the run")
 p.add_argument("--outputs", type=int, nargs="*", default=None, help="output numbers to show (overrides --nframes)")
 p.add_argument("--res", type=int, default=128, help="grid cells per side")
@@ -62,15 +69,20 @@ nearest = nearest.reshape(X.shape)
 spacing = g[1] - g[0]
 
 
-def surface(field, level):
-    """Triangulated isosurface; vertices stored as uint16 grid coordinates to keep the page small."""
+def surface(field, level, colour_grid=None):
+    """Triangulated isosurface; vertices stored as uint16 grid coordinates to keep the page small.
+    colour_grid: optional RGB (uint8) per grid point, sampled at each vertex."""
     f = gaussian_filter(field.astype(np.float32), a.smooth) if a.smooth > 0 else field.astype(np.float32)
     if f.max() <= level or f.min() >= level:
         return None
     verts, faces, _, _ = marching_cubes(f, level)
     q = np.round(verts / (a.res - 1) * 65535).astype(np.uint16)
-    return {"v": base64.b64encode(q.tobytes()).decode(), "f": base64.b64encode(faces.astype(np.uint32).tobytes()).decode(),
-            "nv": len(q), "nf": len(faces)}
+    m = {"v": base64.b64encode(q.tobytes()).decode(), "f": base64.b64encode(faces.astype(np.uint32).tobytes()).decode(),
+         "nv": len(q), "nf": len(faces)}
+    if colour_grid is not None:
+        ijk = np.clip(np.round(verts).astype(int), 0, a.res - 1)
+        m["c"] = base64.b64encode(colour_grid[ijk[:, 0], ijk[:, 1], ijk[:, 2]].astype(np.uint8).tobytes()).decode()
+    return m
 
 
 frames = []
@@ -87,6 +99,9 @@ for f in chosen:
           f"{0 if s is None else s['nf']} triangles")
 
 clouds = None
+dense = None
+cloud_label = "dense clouds"
+colourbar = None
 if a.snap:
     import h5py
     with h5py.File(a.snap, "r") as h:
@@ -95,11 +110,38 @@ if a.snap:
     if level <= rho.min() or level >= rho.max():   # only a few density values: put the surface between them
         level = np.sqrt(rho.min() * rho.max())
     field = np.where(inside, np.log10(rho[nearest]), np.log10(rho.min()))
-    clouds = surface(field, np.log10(level))
-    print(f"clouds: density above the {a.cloud_percentile:g}th percentile, "
-          f"{0 if clouds is None else clouds['nf']} triangles")
+    dense = surface(field, np.log10(level))
+    print(f"dense clouds: density above the {a.cloud_percentile:g}th percentile, "
+          f"{0 if dense is None else dense['nf']} triangles")
+if a.snap and a.clouds == "outflow":
+    import h5py
+    from scipy.ndimage import distance_transform_edt
+    import matplotlib
+    with h5py.File(a.snap, "r") as h:
+        vel = h["PartType0/Velocities"][:][index0]
+    T = read_output(files[0], coords=False, fields=["T"])["T"].to_numpy()
+    rvec = pos - c
+    vr = (vel * rvec).sum(axis=1) / np.maximum(np.sqrt((rvec**2).sum(axis=1)), 1e-30)
+    cloudlet = (vr > a.vmin) & (T < a.tcut)
+    mask = cloudlet[nearest] & inside
+    # Colour by v_r: inside a cloudlet its own v_r, just outside it that of the nearest cloudlet point
+    vr_grid = vr[nearest]
+    _, idx = distance_transform_edt(~mask, return_indices=True)
+    vr_fill = vr_grid[idx[0], idx[1], idx[2]]
+    cmap = matplotlib.colormaps["plasma"]
+    frac = np.clip((vr_fill - a.vmin) / (a.vmax - a.vmin), 0, 1)
+    colours = (cmap(0.1 + 0.85 * frac)[..., :3] * 255).round()
+    clouds = surface(mask, 0.5, colours)
+    cloud_label = f"outflowing cloudlets (T < {a.tcut:g} K, v_r > {a.vmin:g} km/s), coloured by v_r"
+    colourbar = {"vmin": a.vmin, "vmax": a.vmax,
+                 "stops": ["#%02x%02x%02x" % tuple((np.array(cmap(0.1 + 0.85 * x)[:3]) * 255).round().astype(int))
+                           for x in np.linspace(0, 1, 6)]}
+    print(f"outflowing cloudlets: {cloudlet.sum()} cells, {0 if clouds is None else clouds['nf']} triangles")
+elif a.snap:
+    clouds, dense = dense, None
 
-data = {"rmax": float(rmax), "res": a.res, "frames": frames, "clouds": clouds}
+data = {"rmax": float(rmax), "res": a.res, "frames": frames, "clouds": clouds, "cloudLabel": cloud_label,
+        "colourbar": colourbar, "dense": dense}
 html = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Radiation front</title>
 <style>
@@ -115,7 +157,11 @@ html = r"""<!DOCTYPE html>
  <div style="margin-top:6px"><input id="slider" type="range" min="0" step="1" value="0">
   <button id="play">Play</button></div>
  <div style="margin-top:6px"><span class="key" style="background:#ff9e2c;margin-left:0"></span>edge of the region reached by AGN light
-  <span id="cloudkey"><span class="key" style="background:#7d93b8"></span><label><input id="showClouds" type="checkbox" checked> dense clouds</label></span></div>
+  <span id="cloudkey"><span class="key" style="background:#7d93b8"></span><label><input id="showClouds" type="checkbox" checked> <span id="cloudlabel">dense clouds</span></label></span></div>
+ <div id="densekey" style="margin-top:6px; display:none"><span class="key" style="background:#9aa4b2;margin-left:0"></span><label><input id="showDense" type="checkbox" checked> all dense clouds (they cast the shadows)</label></div>
+ <div id="cbar" style="margin-top:6px; display:none">v<sub>r</sub> <span id="cbmin"></span>
+  <span id="cbgrad" style="display:inline-block; width:160px; height:10px; vertical-align:middle; border-radius:2px"></span>
+  <span id="cbmax"></span> km/s</div>
 </div>
 <div id="hint">drag to rotate, scroll to zoom, right-drag to pan</div>
 <script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -144,6 +190,9 @@ function makeMesh(m, material) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setIndex(new THREE.BufferAttribute(decode(m.f, Uint32Array), 1));
+  if (m.c) { const c8 = decode(m.c, Uint8Array), col = new Float32Array(c8.length);
+    for (let i = 0; i < c8.length; i++) col[i] = c8[i] / 255;
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); }
   geo.computeVertexNormals();
   return new THREE.Mesh(geo, material);
 }
@@ -151,6 +200,16 @@ const frontMat = new THREE.MeshStandardMaterial({ color: 0xff9e2c, roughness: 0.
   transparent: true, opacity: 0.72, depthWrite: false });
 const cloudMat = new THREE.MeshStandardMaterial({ color: 0x7d93b8, roughness: 0.8, side: THREE.DoubleSide });
 const fronts = D.frames.map(f => { const m = makeMesh(f.mesh, frontMat); if (m) { m.visible = false; scene.add(m); } return m; });
+if (D.clouds && D.clouds.c) { cloudMat.vertexColors = true; cloudMat.color.set(0xffffff); }
+document.getElementById('cloudlabel').textContent = D.cloudLabel;
+if (D.colourbar) { document.getElementById('cbar').style.display = 'block';
+  document.getElementById('cbmin').textContent = D.colourbar.vmin; document.getElementById('cbmax').textContent = D.colourbar.vmax;
+  document.getElementById('cbgrad').style.background = 'linear-gradient(to right,' + D.colourbar.stops.join(',') + ')'; }
+const denseMat = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, roughness: 0.9, side: THREE.DoubleSide,
+  transparent: true, opacity: 0.28, depthWrite: false });
+const dense = makeMesh(D.dense, denseMat);
+if (dense) { scene.add(dense); document.getElementById('densekey').style.display = 'block'; }
+document.getElementById('showDense').onchange = e => { if (dense) dense.visible = e.target.checked; };
 const clouds = makeMesh(D.clouds, cloudMat); if (clouds) scene.add(clouds); else document.getElementById('cloudkey').style.display = 'none';
 document.getElementById('showClouds').onchange = e => { if (clouds) clouds.visible = e.target.checked; };
 
