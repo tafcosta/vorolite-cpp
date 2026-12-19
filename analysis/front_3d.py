@@ -4,9 +4,12 @@
 
 The surface drawn is the boundary of the region the AGN light has reached (cells with any incoming photons), so it
 shows the light front early on and, later, the shadows the clouds cast behind them as tunnels in that surface.
-With --snap, clouds are drawn as well: either the dense gas (--clouds dense: density above --cloud-percentile), or
-only the outflowing cloudlets (--clouds outflow: cool gas, T < --tcut, moving outwards faster than --vmin),
-coloured by radial velocity.
+With --snap, the clouds are drawn as solid surfaces: each cell adds its volume to the grid cell it sits in, and the
+surface encloses grid cells more than --cloud-level filled with cloud gas, so clouds smaller than a grid cell still
+show (as blobs of about one grid cell). Either all the cool gas (--clouds cool: T < --tcut), or only the outflowing
+cloudlets (--clouds outflow: cool gas moving outwards faster than --vmin), coloured by radial velocity, over the rest
+of the cool gas drawn faintly, since that is what casts the shadows. --zoom W shows a box W kpc wide around the AGN
+at the same resolution, to resolve individual cloudlets.
 The page loads three.js from a CDN, so it needs an internet connection when opened. Needs scikit-image.
 """
 import argparse
@@ -26,9 +29,15 @@ p = argparse.ArgumentParser()
 p.add_argument("outdir")
 p.add_argument("--centre", type=float, nargs=3, required=True)
 p.add_argument("--snap", default=None, help="snapshot, to draw the dense clouds")
-p.add_argument("--clouds", choices=["dense", "outflow"], default="dense",
-               help="dense: gas above --cloud-percentile in density; outflow: cool gas moving outwards, coloured by v_r")
-p.add_argument("--cloud-percentile", type=float, default=95.0, help="density percentile that defines a cloud")
+p.add_argument("--clouds", choices=["cool", "dense", "outflow"], default="cool",
+               help="cool (or dense): all cool gas; outflow: cool gas moving outwards, coloured by v_r")
+p.add_argument("--look", choices=["rays", "surface"], default="rays",
+               help="rays: glowing light rays (default); surface: translucent surface around the lit region")
+p.add_argument("--cloud-smooth", type=float, default=1.6, help="smoothing of the cloud surfaces, in grid cells")
+p.add_argument("--colour-vr", action="store_true", help="outflow: colour the cloudlets by radial velocity")
+p.add_argument("--cloud-level", type=float, default=0.05,
+               help="draw cloud surfaces where this fraction of a grid cell's volume is cloud gas")
+p.add_argument("--zoom", type=float, default=None, help="show only a box of this width (kpc) around the AGN, at the same --res")
 p.add_argument("--vmin", type=float, default=50.0, help="outflow: radial velocity above this (km/s)")
 p.add_argument("--vmax", type=float, default=500.0, help="outflow: top of the colour scale (km/s)")
 p.add_argument("--tcut", type=float, default=2e4, help="outflow: cool gas is below this temperature (K)")
@@ -59,8 +68,9 @@ index0 = first["index"].to_numpy()
 c = np.array(a.centre)
 rmax = a.rmax or np.sqrt(((pos - c)**2).sum(axis=1)).max() / 1.2
 
-# Regular grid over the run region; each grid point takes the value of the cell containing it
-g = np.linspace(-rmax, rmax, a.res)
+# Regular grid over the run region (or the zoom box); each grid point takes the value of the cell containing it
+half = min(rmax, a.zoom / 2) if a.zoom else rmax
+g = np.linspace(-half, half, a.res)
 X, Y, Z = np.meshgrid(g, g, g, indexing="ij")
 pts = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()]) + c
 print(f"finding the cell under each of {a.res}^3 grid points...")
@@ -70,13 +80,16 @@ nearest = nearest.reshape(X.shape)
 spacing = g[1] - g[0]
 
 
-def surface(field, level, colour_grid=None):
+def surface(field, level, colour_grid=None, smooth=None):
     """Triangulated isosurface; vertices stored as uint16 grid coordinates to keep the page small.
     colour_grid: optional RGB (uint8) per grid point, sampled at each vertex."""
-    f = gaussian_filter(field.astype(np.float32), a.smooth) if a.smooth > 0 else field.astype(np.float32)
+    sigma = a.smooth if smooth is None else smooth
+    f = gaussian_filter(field.astype(np.float32), sigma) if sigma > 0 else field.astype(np.float32)
     if f.max() <= level or f.min() >= level:
         return None
-    verts, faces, _, _ = marching_cubes(f, level)
+    # pad with empty cells so surfaces cut by the edge of the box are closed, not left open
+    verts, faces, _, _ = marching_cubes(np.pad(f, 1, constant_values=min(f.min(), 0.0)), level)
+    verts = np.clip(verts - 1, 0, a.res - 1)
     q = np.round(verts / (a.res - 1) * 65535).astype(np.uint16)
     m = {"v": base64.b64encode(q.tobytes()).decode(), "f": base64.b64encode(faces.astype(np.uint32).tobytes()).decode(),
          "nv": len(q), "nf": len(faces)}
@@ -94,20 +107,22 @@ phi_r = np.pi * (1 + 5**0.5) * k
 sin_t = np.sqrt(1 - cos_t**2)
 dirs = np.column_stack([sin_t * np.cos(phi_r), sin_t * np.sin(phi_r), cos_t])
 nsteps = 2 * a.res
-radii = (np.arange(nsteps) + 1) / nsteps * rmax
-samples = np.clip(np.round((dirs[:, None, :] * radii[None, :, None] + rmax) / spacing).astype(int), 0, a.res - 1)
-skip = int(np.ceil(3 * spacing / (rmax / nsteps)))   # the AGN's own cell gets no incoming photons: start past it
+ray_max = min(rmax, half * np.sqrt(3))
+radii = (np.arange(nsteps) + 1) / nsteps * ray_max
+samples = np.clip(np.round((dirs[:, None, :] * radii[None, :, None] + half) / spacing).astype(int), 0, a.res - 1)
+in_box = (np.abs(dirs[:, None, :] * radii[None, :, None]) <= half).all(axis=2)
+skip = int(np.ceil(3 * spacing / (ray_max / nsteps)))   # the AGN's own cell gets no incoming photons: start past it
 
 
 def ray_lengths(lit):
     on = lit[samples[..., 0], samples[..., 1], samples[..., 2]]
     on[:, :skip] = True
-    dark = ~on
+    dark = ~on | ~in_box
     first = np.where(dark.any(axis=1), dark.argmax(axis=1), nsteps)
     length = np.where(first > 0, radii[np.minimum(first, nsteps) - 1], 0.0)
     if not lit.any():
         length[:] = 0.0
-    return base64.b64encode(np.round(length / rmax * 255).astype(np.uint8).tobytes()).decode()
+    return base64.b64encode(np.round(length / ray_max * 255).astype(np.uint8).tobytes()).decode()
 
 
 frames = []
@@ -118,54 +133,69 @@ for f in chosen:
     lit = (d["rate"].to_numpy() > 0)[nearest] & inside
     t = d["time"].iloc[0] * a.time_unit_yr
     label = f"t = {t / 1e3:.3g} kyr" if t < 1e6 else f"t = {t / 1e6:.3g} Myr"
-    s = surface(lit, 0.5)
+    s = surface(lit, 0.5) if a.look == "surface" else None
     frames.append({"label": label, "mesh": s, "litFraction": float(lit.sum() / inside.sum()), "rays": ray_lengths(lit)})
     print(f"  {os.path.basename(f)}: {label}, {100 * frames[-1]['litFraction']:.1f}% of the region lit, "
-          f"{0 if s is None else s['nf']} triangles")
+          f"{'' if s is None else str(s['nf']) + ' triangles'}")
 
 clouds = None
 dense = None
-cloud_label = "dense clouds"
+cloud_label = "cool gas"
 colourbar = None
+
+
+def deposit(sel, weight, extra=None):
+    """Sum weight (and weight*extra) of the selected cells into the grid cells they sit in."""
+    ijk = np.round((pos[sel] - c + half) / spacing).astype(int)
+    ok = (ijk >= 0).all(axis=1) & (ijk < a.res).all(axis=1)
+    flat = np.ravel_multi_index(ijk[ok].T, (a.res,) * 3)
+    w = weight[sel][ok]
+    total = np.bincount(flat, w, a.res**3).reshape((a.res,) * 3)
+    if extra is None:
+        return total
+    return total, np.bincount(flat, w * extra[sel][ok], a.res**3).reshape((a.res,) * 3)
+
+
 if a.snap:
     import h5py
-    with h5py.File(a.snap, "r") as h:
-        rho = h["PartType0/Density"][:][index0]
-    level = np.percentile(rho, a.cloud_percentile)
-    if level <= rho.min() or level >= rho.max():   # only a few density values: put the surface between them
-        level = np.sqrt(rho.min() * rho.max())
-    field = np.where(inside, np.log10(rho[nearest]), np.log10(rho.min()))
-    dense = surface(field, np.log10(level))
-    print(f"dense clouds: density above the {a.cloud_percentile:g}th percentile, "
-          f"{0 if dense is None else dense['nf']} triangles")
-if a.snap and a.clouds == "outflow":
-    import h5py
-    from scipy.ndimage import distance_transform_edt
     import matplotlib
+    from scipy.ndimage import distance_transform_edt
     with h5py.File(a.snap, "r") as h:
-        vel = h["PartType0/Velocities"][:][index0]
+        mass = h["PartType0/Masses"][:][index0]
+        rho = h["PartType0/Density"][:][index0]
+        vel = h["PartType0/Velocities"][:][index0] if a.clouds == "outflow" else None
     T = read_output(files[0], coords=False, fields=["T"])["T"].to_numpy()
+    vol = mass / rho
     rvec = pos - c
-    vr = (vel * rvec).sum(axis=1) / np.maximum(np.sqrt((rvec**2).sum(axis=1)), 1e-30)
-    cloudlet = (vr > a.vmin) & (T < a.tcut)
-    mask = cloudlet[nearest] & inside
-    # Colour by v_r: inside a cloudlet its own v_r, just outside it that of the nearest cloudlet point
-    vr_grid = vr[nearest]
-    _, idx = distance_transform_edt(~mask, return_indices=True)
-    vr_fill = vr_grid[idx[0], idx[1], idx[2]]
-    cmap = matplotlib.colormaps["plasma"]
-    frac = np.clip((vr_fill - a.vmin) / (a.vmax - a.vmin), 0, 1)
-    colours = (cmap(0.1 + 0.85 * frac)[..., :3] * 255).round()
-    clouds = surface(mask, 0.5, colours)
-    cloud_label = f"outflowing cloudlets (T < {a.tcut:g} K, v_r > {a.vmin:g} km/s), coloured by v_r"
-    colourbar = {"vmin": a.vmin, "vmax": a.vmax,
-                 "stops": ["#%02x%02x%02x" % tuple((np.array(cmap(0.1 + 0.85 * x)[:3]) * 255).round().astype(int))
-                           for x in np.linspace(0, 1, 6)]}
-    print(f"outflowing cloudlets: {cloudlet.sum()} cells, {0 if clouds is None else clouds['nf']} triangles")
-elif a.snap:
-    clouds, dense = dense, None
+    rcell = np.sqrt((rvec**2).sum(axis=1))
+    cool = (T < a.tcut) & (rcell <= rmax)
+    voxel = spacing**3
+    if a.clouds == "outflow":
+        vr = (vel * rvec).sum(axis=1) / np.maximum(rcell, 1e-30)
+        cloudlet = cool & (vr > a.vmin)
+        fvol, fvr = deposit(cloudlet, vol, vr)
+        frac = np.minimum(fvol / voxel, 1.0)
+        mean_vr = np.where(fvol > 0, fvr / np.maximum(fvol, 1e-300), 0.0)
+        _, idx = distance_transform_edt(fvol <= 0, return_indices=True)    # colour just outside a cloud from inside it
+        mean_vr = mean_vr[idx[0], idx[1], idx[2]]
+        cmap = matplotlib.colormaps["plasma"]
+        colours = (cmap(0.1 + 0.85 * np.clip((mean_vr - a.vmin) / (a.vmax - a.vmin), 0, 1))[..., :3] * 255).round()
+        clouds = surface(frac, a.cloud_level, colours if a.colour_vr else None, smooth=a.cloud_smooth)
+        dense = surface(np.minimum(deposit(cool & ~cloudlet, vol) / voxel, 1.0), a.cloud_level, smooth=a.cloud_smooth)
+        cloud_label = f"outflowing cloudlets (T < {a.tcut:g} K, v_r > {a.vmin:g} km/s)"
+        if a.colour_vr:
+            cloud_label += ", coloured by v_r"
+            colourbar = {"vmin": a.vmin, "vmax": a.vmax,
+                         "stops": ["#%02x%02x%02x" % tuple((np.array(cmap(0.1 + 0.85 * x)[:3]) * 255).round().astype(int))
+                                   for x in np.linspace(0, 1, 6)]}
+        print(f"outflowing cloudlets: {cloudlet.sum()} cells, {0 if clouds is None else clouds['nf']} triangles; "
+              f"other cool gas: {0 if dense is None else dense['nf']} triangles")
+    else:
+        clouds = surface(np.minimum(deposit(cool, vol) / voxel, 1.0), a.cloud_level, smooth=a.cloud_smooth)
+        cloud_label = f"cool gas (T < {a.tcut:g} K)"
+        print(f"cool gas: {cool.sum()} cells, {0 if clouds is None else clouds['nf']} triangles")
 
-data = {"rmax": float(rmax), "res": a.res, "frames": frames,
+data = {"look": a.look, "rmax": float(half), "ringR": float(min(rmax, half)), "rayMax": float(ray_max), "res": a.res, "frames": frames,
         "dirs": base64.b64encode(dirs.astype(np.float32).tobytes()).decode(), "clouds": clouds, "cloudLabel": cloud_label,
         "colourbar": colourbar, "dense": dense}
 html = r"""<!DOCTYPE html>
@@ -182,10 +212,10 @@ html = r"""<!DOCTYPE html>
  <div><span id="time"></span> <span id="lit" style="opacity:0.75"></span></div>
  <div style="margin-top:6px"><input id="slider" type="range" min="0" step="1" value="0">
   <button id="play">Play</button> <button id="record">Record video</button> <span id="recstate" style="opacity:0.75"></span></div>
- <div style="margin-top:6px"><span class="key" style="background:#ffd27a;margin-left:0"></span><label><input id="showRays" type="checkbox" checked> AGN light</label>
-  <span class="key" style="background:#ff9e2c"></span><label><input id="showFront" type="checkbox"> edge of the lit region</label>
+ <div style="margin-top:6px"><span class="key" style="background:#ffd27a;margin-left:0"></span><label><input id="showRays" type="checkbox"> light rays</label>
+  <span class="key" style="background:#ff9e2c"></span><span id="frontkey"><label><input id="showFront" type="checkbox"> edge of the lit region</label></span>
   <span id="cloudkey"><span class="key" style="background:#7d93b8"></span><label><input id="showClouds" type="checkbox" checked> <span id="cloudlabel">dense clouds</span></label></span></div>
- <div id="densekey" style="margin-top:6px; display:none"><span class="key" style="background:#9aa4b2;margin-left:0"></span><label><input id="showDense" type="checkbox" checked> all dense clouds (they cast the shadows)</label></div>
+ <div id="densekey" style="margin-top:6px; display:none"><span class="key" style="background:#9aa4b2;margin-left:0"></span><label><input id="showDense" type="checkbox" checked> the rest of the cool gas (it casts the shadows)</label></div>
  <div id="cbar" style="margin-top:6px; display:none">v<sub>r</sub> <span id="cbmin"></span>
   <span id="cbgrad" style="display:inline-block; width:160px; height:10px; vertical-align:middle; border-radius:2px"></span>
   <span id="cbmax"></span> km/s</div>
@@ -229,9 +259,10 @@ function makeMesh(m, material) {
 }
 const frontMat = new THREE.MeshStandardMaterial({ color: 0xff9e2c, roughness: 0.55, metalness: 0.0, side: THREE.DoubleSide,
   transparent: true, opacity: 0.72, depthWrite: false });
-const cloudMat = new THREE.MeshStandardMaterial({ color: 0x7d93b8, roughness: 0.8, side: THREE.DoubleSide });
 const fronts = D.frames.map(f => { const m = makeMesh(f.mesh, frontMat); if (m) { m.visible = false; scene.add(m); } return m; });
-let showFront = false;
+let showFront = D.look === 'surface';
+document.getElementById('showFront').checked = showFront;
+if (!D.frames.some(f => f.mesh)) document.getElementById('frontkey').previousElementSibling.style.display = document.getElementById('frontkey').style.display = 'none';
 document.getElementById('showFront').onchange = e => { showFront = e.target.checked; show(+slider.value); };
 
 // Light: a line from the AGN along each ray direction, out to where the light stops; bright and white near the
@@ -243,19 +274,20 @@ const rayGeo = new THREE.BufferGeometry();
 rayGeo.setAttribute('position', new THREE.BufferAttribute(rayPos, 3));
 rayGeo.setAttribute('color', new THREE.BufferAttribute(rayCol, 3));
 const rays = new THREE.LineSegments(rayGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true,
-  opacity: Math.min(1, 1500 / nRays), blending: THREE.AdditiveBlending, depthWrite: false }));
+  opacity: Math.min(1, 700 / nRays), blending: THREE.AdditiveBlending, depthWrite: false }));
 scene.add(rays);
+rays.visible = D.look === 'rays'; document.getElementById('showRays').checked = rays.visible;
 document.getElementById('showRays').onchange = e => { rays.visible = e.target.checked; };
 const lengths = D.frames.map(f => decode(f.rays, Uint8Array));
 function setRays(i) {
   const L = lengths[i];
   const set = (arr, o, x, y, z) => { arr[o] = x; arr[o + 1] = y; arr[o + 2] = z; };
   for (let r = 0; r < nRays; r++) {
-    const len = L[r] / 255 * D.rmax, knee = Math.min(len, 0.15 * D.rmax), fade = 1 - 0.75 * L[r] / 255;
+    const len = L[r] / 255 * D.rayMax, knee = Math.min(len, 0.35 * D.rayMax), fade = 1 - 0.45 * L[r] / 255;
     const dx = dirs[3 * r], dy = dirs[3 * r + 1], dz = dirs[3 * r + 2], o = 12 * r;
     set(rayPos, o, 0, 0, 0);                         set(rayCol, o, 0, 0, 0);
-    set(rayPos, o + 3, dx * knee, dy * knee, dz * knee); set(rayCol, o + 3, 1.0, 0.9, 0.7);
-    set(rayPos, o + 6, dx * knee, dy * knee, dz * knee); set(rayCol, o + 6, 1.0, 0.9, 0.7);
+    set(rayPos, o + 3, dx * knee, dy * knee, dz * knee); set(rayCol, o + 3, 0.5, 0.42, 0.3);
+    set(rayPos, o + 6, dx * knee, dy * knee, dz * knee); set(rayCol, o + 6, 0.5, 0.42, 0.3);
     set(rayPos, o + 9, dx * len, dy * len, dz * len);    set(rayCol, o + 9, 1.0 * fade, 0.42 * fade, 0.06 * fade);
   }
   rayGeo.attributes.position.needsUpdate = true; rayGeo.attributes.color.needsUpdate = true;
@@ -270,25 +302,27 @@ grad.addColorStop(0.5, 'rgba(255,140,40,0.18)'); grad.addColorStop(1, 'rgba(255,
 gctx.fillStyle = grad; gctx.fillRect(0, 0, 128, 128);
 const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(glowCanvas),
   blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-glow.scale.set(0.22 * D.rmax, 0.22 * D.rmax, 1); scene.add(glow);
+glow.scale.set(0.14 * D.rmax, 0.14 * D.rmax, 1); scene.add(glow); glow.visible = D.look === 'rays';
+const cloudMat = new THREE.MeshStandardMaterial({ color: 0x7d93b8, roughness: 0.8, side: THREE.DoubleSide });
 if (D.clouds && D.clouds.c) { cloudMat.vertexColors = true; cloudMat.color.set(0xffffff); }
 document.getElementById('cloudlabel').textContent = D.cloudLabel;
 if (D.colourbar) { document.getElementById('cbar').style.display = 'block';
   document.getElementById('cbmin').textContent = D.colourbar.vmin; document.getElementById('cbmax').textContent = D.colourbar.vmax;
   document.getElementById('cbgrad').style.background = 'linear-gradient(to right,' + D.colourbar.stops.join(',') + ')'; }
 const denseMat = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, roughness: 0.9, side: THREE.DoubleSide,
-  transparent: true, opacity: 0.28, depthWrite: false });
+  transparent: true, opacity: 0.25, depthWrite: false });
 const dense = makeMesh(D.dense, denseMat);
 if (dense) { scene.add(dense); document.getElementById('densekey').style.display = 'block'; }
 document.getElementById('showDense').onchange = e => { if (dense) dense.visible = e.target.checked; };
-const clouds = makeMesh(D.clouds, cloudMat); if (clouds) scene.add(clouds); else document.getElementById('cloudkey').style.display = 'none';
+const clouds = makeMesh(D.clouds, cloudMat);
+if (clouds) scene.add(clouds); else document.getElementById('cloudkey').style.display = 'none';
 document.getElementById('showClouds').onchange = e => { if (clouds) clouds.visible = e.target.checked; };
 
 const agn = new THREE.Mesh(new THREE.SphereGeometry(0.012 * D.rmax, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
 scene.add(agn);
-scene.background = new THREE.Color(0x05070b);
+if (D.look === 'rays') scene.background = new THREE.Color(0x05070b);
 const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(
-  Array.from({ length: 128 }, (_, i) => new THREE.Vector3(D.rmax * Math.cos(i / 128 * 2 * Math.PI), D.rmax * Math.sin(i / 128 * 2 * Math.PI), 0))),
+  Array.from({ length: 128 }, (_, i) => new THREE.Vector3(D.ringR * Math.cos(i / 128 * 2 * Math.PI), D.ringR * Math.sin(i / 128 * 2 * Math.PI), 0))),
   new THREE.LineBasicMaterial({ color: 0x3d4a5c }));
 scene.add(ring);
 const axes = new THREE.AxesHelper(0.25 * D.rmax); scene.add(axes);
@@ -347,7 +381,7 @@ document.getElementById('record').onclick = () => {
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.45, 0.7));
+if (D.look === 'rays') composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.4, 0.8));
 composer.addPass(new OutputPass());
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
