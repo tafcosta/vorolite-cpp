@@ -181,7 +181,7 @@ html = r"""<!DOCTYPE html>
 <div id="ui">
  <div><span id="time"></span> <span id="lit" style="opacity:0.75"></span></div>
  <div style="margin-top:6px"><input id="slider" type="range" min="0" step="1" value="0">
-  <button id="play">Play</button></div>
+  <button id="play">Play</button> <button id="record">Record video</button> <span id="recstate" style="opacity:0.75"></span></div>
  <div style="margin-top:6px"><span class="key" style="background:#ffd27a;margin-left:0"></span><label><input id="showRays" type="checkbox" checked> AGN light</label>
   <span class="key" style="background:#ff9e2c"></span><label><input id="showFront" type="checkbox"> edge of the lit region</label>
   <span id="cloudkey"><span class="key" style="background:#7d93b8"></span><label><input id="showClouds" type="checkbox" checked> <span id="cloudlabel">dense clouds</span></label></span></div>
@@ -309,13 +309,49 @@ document.getElementById('play').onclick = e => {
   e.target.textContent = 'Pause';
   timer = setInterval(() => { slider.value = (+slider.value + 1) % D.frames.length; show(+slider.value); }, 900);
 };
+// Recording: copies each rendered frame plus the time label to a 2D canvas and records that canvas while the
+// camera turns slowly and the time steps through every frame; the file downloads when it is done.
+const rec = document.createElement('canvas'), rctx = rec.getContext('2d');
+let recorder = null;
+function drawRecFrame() {
+  if (!recorder) return;
+  rctx.drawImage(renderer.domElement, 0, 0, rec.width, rec.height);
+  const fs = Math.round(rec.height / 28);
+  rctx.font = `600 ${fs}px -apple-system, Helvetica, Arial, sans-serif`; rctx.fillStyle = '#e6edf3';
+  rctx.fillText(D.frames[+slider.value].label, fs, 1.6 * fs);
+}
+document.getElementById('record').onclick = () => {
+  if (recorder) return;
+  if (timer) document.getElementById('play').click();
+  rec.width = 2 * Math.round(renderer.domElement.width / 2); rec.height = 2 * Math.round(renderer.domElement.height / 2);
+  const type = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+  const chunks = [];
+  recorder = new MediaRecorder(rec.captureStream(30), { mimeType: type, videoBitsPerSecond: 12e6 });
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = () => {
+    const a = document.createElement('a'), ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+    a.href = URL.createObjectURL(new Blob(chunks, { type: type || 'video/webm' }));
+    a.download = 'front3d.' + ext; a.click();
+    recorder = null; controls.autoRotate = false; document.getElementById('recstate').textContent = 'saved front3d.' + ext;
+  };
+  controls.autoRotate = true; controls.autoRotateSpeed = 1.2;
+  slider.value = 0; show(0); recorder.start();
+  document.getElementById('recstate').textContent = 'recording...';
+  let i = 0;
+  const step = () => {
+    if (i < D.frames.length - 1) { i++; slider.value = i; show(i); setTimeout(step, 1300); }
+    else setTimeout(() => recorder.stop(), 5000);   // hold the last frame while the camera keeps turning
+  };
+  setTimeout(step, 1300);
+};
+
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.45, 0.7));
 composer.addPass(new OutputPass());
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
-(function loop() { requestAnimationFrame(loop); controls.update(); composer.render(); })();
+(function loop() { requestAnimationFrame(loop); controls.update(); composer.render(); drawRecFrame(); })();
 </script></body></html>
 """
 with open(a.out, "w") as fh:
