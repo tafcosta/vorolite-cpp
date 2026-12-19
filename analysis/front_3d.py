@@ -46,7 +46,7 @@ p.add_argument("--outputs", type=int, nargs="*", default=None, help="output numb
 p.add_argument("--res", type=int, default=128, help="grid cells per side")
 p.add_argument("--rmax", type=float, default=None, help="radius of the run region (default: largest cell distance / 1.2)")
 p.add_argument("--smooth", type=float, default=0.8, help="Gaussian smoothing of the surfaces, in grid cells")
-p.add_argument("--nrays", type=int, default=6000, help="light rays drawn from the AGN (each stops where the light stops)")
+p.add_argument("--nrays", type=int, default=10000, help="light rays drawn from the AGN (each stops where the light stops)")
 p.add_argument("--time-unit-yr", type=float, default=9.778e8)
 p.add_argument("--out", default="front3d.html")
 a = p.parse_args()
@@ -268,33 +268,68 @@ document.getElementById('showFront').checked = showFront;
 if (!D.frames.some(f => f.mesh)) document.getElementById('frontkey').previousElementSibling.style.display = document.getElementById('frontkey').style.display = 'none';
 document.getElementById('showFront').onchange = e => { showFront = e.target.checked; show(+slider.value); };
 
-// Light: a line from the AGN along each ray direction, out to where the light stops; bright and white near the
-// AGN, fading to orange. Additive blending makes overlapping rays glow; the bloom pass adds the halo.
+// Light: a soft line from the AGN along each ray direction, out to where the light stops. The shader fades each
+// ray in away from the AGN (where all rays overlap) and out towards its end, so rays dissolve rather than stop,
+// and a faint shimmer drifts outwards along them. A haze of soft sprites fills the lit volume.
 const dirs = decode(D.dirs, Float32Array), nRays = dirs.length / 3;
-// Two segments per ray: fading in from the AGN (where all rays overlap) to full brightness, then out to orange
-const rayPos = new Float32Array(nRays * 12), rayCol = new Float32Array(nRays * 12);
+const rayPos = new Float32Array(nRays * 6), rayRad = new Float32Array(nRays * 2), rayLen = new Float32Array(nRays * 2),
+      rayPhase = new Float32Array(nRays * 2);
+for (let r = 0; r < nRays; r++) rayPhase[2 * r] = rayPhase[2 * r + 1] = Math.random() * 6.283;
 const rayGeo = new THREE.BufferGeometry();
 rayGeo.setAttribute('position', new THREE.BufferAttribute(rayPos, 3));
-rayGeo.setAttribute('color', new THREE.BufferAttribute(rayCol, 3));
-const rays = new THREE.LineSegments(rayGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true,
-  opacity: Math.min(1, 700 / nRays), blending: THREE.AdditiveBlending, depthWrite: false }));
+rayGeo.setAttribute('rad', new THREE.BufferAttribute(rayRad, 1));
+rayGeo.setAttribute('len', new THREE.BufferAttribute(rayLen, 1));
+rayGeo.setAttribute('phase', new THREE.BufferAttribute(rayPhase, 1));
+const rayMat = new THREE.ShaderMaterial({
+  uniforms: { time: { value: 0 }, rmax: { value: D.rayMax }, strength: { value: Math.min(1, 1600 / nRays) } },
+  vertexShader: `attribute float rad; attribute float len; attribute float phase;
+    varying float vRad; varying float vLen; varying float vPhase;
+    void main() { vRad = rad; vLen = len; vPhase = phase; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float time; uniform float rmax; uniform float strength;
+    varying float vRad; varying float vLen; varying float vPhase;
+    void main() {
+      float t = vRad / rmax;
+      float fadeIn = min(1.0, (t / 0.45) * (t / 0.45));   // rays crowd as 1/r^2 near the AGN: compensate
+      float tail = smoothstep(0.0, 0.25, (vLen - vRad) / rmax);
+      float shimmer = 0.7 + 0.3 * sin(28.0 * t - 1.6 * time + vPhase);
+      vec3 near = vec3(1.0, 0.95, 0.86), far = vec3(1.0, 0.72, 0.42);
+      vec3 c = mix(near, far, clamp(t * 1.4, 0.0, 1.0)) * fadeIn * tail * shimmer * (1.0 - 0.35 * t);
+      gl_FragColor = vec4(c * strength, 1.0);
+    }`,
+  transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+const rays = new THREE.LineSegments(rayGeo, rayMat);
 scene.add(rays);
-rays.visible = D.look === 'rays'; document.getElementById('showRays').checked = rays.visible;
-document.getElementById('showRays').onchange = e => { rays.visible = e.target.checked; };
+
+// Haze: soft sprites scattered along the lit part of each ray
+const nHaze = nRays * 2, hazeU = new Float32Array(nHaze), hazePos = new Float32Array(nHaze * 3);
+for (let k = 0; k < nHaze; k++) hazeU[k] = 0.2 + 0.8 * Math.cbrt(Math.random());   // roughly even in volume
+const hazeGeo = new THREE.BufferGeometry(); hazeGeo.setAttribute('position', new THREE.BufferAttribute(hazePos, 3));
+const hazeCanvas = document.createElement('canvas'); hazeCanvas.width = hazeCanvas.height = 64;
+const hctx = hazeCanvas.getContext('2d'), hgrad = hctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+hgrad.addColorStop(0, 'rgba(255,255,255,1)'); hgrad.addColorStop(0.4, 'rgba(255,255,255,0.35)'); hgrad.addColorStop(1, 'rgba(255,255,255,0)');
+hctx.fillStyle = hgrad; hctx.fillRect(0, 0, 64, 64);
+const haze = new THREE.Points(hazeGeo, new THREE.PointsMaterial({ size: 0.09 * D.rmax, sizeAttenuation: true,
+  map: new THREE.CanvasTexture(hazeCanvas), color: 0xffd9a8, transparent: true, opacity: Math.min(0.06, 150 / nHaze),
+  blending: THREE.AdditiveBlending, depthWrite: false }));
+scene.add(haze);
+rays.visible = haze.visible = D.look === 'rays'; document.getElementById('showRays').checked = rays.visible;
+document.getElementById('showRays').onchange = e => { rays.visible = haze.visible = glow.visible = e.target.checked; };
 const lengths = D.frames.map(f => decode(f.rays, Uint8Array));
 function setRays(i) {
   const L = lengths[i];
-  const set = (arr, o, x, y, z) => { arr[o] = x; arr[o + 1] = y; arr[o + 2] = z; };
   for (let r = 0; r < nRays; r++) {
-    const len = L[r] / 255 * D.rayMax, knee = Math.min(len, 0.35 * D.rayMax), fade = 1 - 0.45 * L[r] / 255;
-    const dx = dirs[3 * r], dy = dirs[3 * r + 1], dz = dirs[3 * r + 2], o = 12 * r;
-    set(rayPos, o, 0, 0, 0);                         set(rayCol, o, 0, 0, 0);
-    set(rayPos, o + 3, dx * knee, dy * knee, dz * knee); set(rayCol, o + 3, 0.5, 0.42, 0.3);
-    set(rayPos, o + 6, dx * knee, dy * knee, dz * knee); set(rayCol, o + 6, 0.5, 0.42, 0.3);
-    set(rayPos, o + 9, dx * len, dy * len, dz * len);    set(rayCol, o + 9, 1.0 * fade, 0.42 * fade, 0.06 * fade);
+    const len = L[r] / 255 * D.rayMax, o = 6 * r;
+    rayPos[o] = rayPos[o + 1] = rayPos[o + 2] = 0;
+    rayPos[o + 3] = dirs[3 * r] * len; rayPos[o + 4] = dirs[3 * r + 1] * len; rayPos[o + 5] = dirs[3 * r + 2] * len;
+    rayRad[2 * r] = 0; rayRad[2 * r + 1] = len; rayLen[2 * r] = rayLen[2 * r + 1] = len;
   }
-  rayGeo.attributes.position.needsUpdate = true; rayGeo.attributes.color.needsUpdate = true;
-  rayGeo.computeBoundingSphere();
+  for (let k = 0; k < nHaze; k++) {
+    const r = k % nRays, rad = hazeU[k] * L[r] / 255 * D.rayMax;
+    hazePos[3 * k] = dirs[3 * r] * rad; hazePos[3 * k + 1] = dirs[3 * r + 1] * rad; hazePos[3 * k + 2] = dirs[3 * r + 2] * rad;
+  }
+  for (const n of ['position', 'rad', 'len']) rayGeo.attributes[n].needsUpdate = true;
+  hazeGeo.attributes.position.needsUpdate = true;
+  rayGeo.computeBoundingSphere(); hazeGeo.computeBoundingSphere();
 }
 
 // Glow around the AGN
@@ -407,11 +442,12 @@ document.getElementById('record').onclick = () => {
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-if (D.look === 'rays') composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.4, 0.8));
+if (D.look === 'rays') composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.5, 0.8, 0.7));
 composer.addPass(new OutputPass());
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
-(function loop() { requestAnimationFrame(loop); controls.update(); composer.render(); drawRecFrame(); })();
+(function loop() { requestAnimationFrame(loop); rayMat.uniforms.time.value = performance.now() / 1000;
+  controls.update(); composer.render(); drawRecFrame(); })();
 </script></body></html>
 """
 with open(a.out, "w") as fh:
