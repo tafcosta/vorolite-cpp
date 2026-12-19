@@ -5,7 +5,8 @@
 
 Each pixel shows the Voronoi cell containing it (nearest cell centre in 3D). The mesh does not move between
 outputs, so this is worked out once; each frame then only reads the chosen field. Works with text or HDF5
-outputs (HDF5 is much faster to read). Fields: xHI (log), xHII, xHeIII, T (log), rate (log).
+outputs (HDF5 is much faster to read). Fields: xHI (log), xHII, xHeIII, T (log), rate (log), and lit (1 where
+a cell receives any AGN photons: shows the light front and the shadows behind clouds, whatever the cell size).
 Writes an MP4 with ffmpeg if available, otherwise an animated GIF. --frames DIR also saves each frame as PNG.
 """
 import argparse
@@ -29,7 +30,9 @@ FIELDS = {  # name: (label, log, default range, colour map)
     "xHeIII": ("HeIII fraction",            False, (0.0, 1.0),  "cividis"),
     "T":      ("temperature [K]",           True,  (1e3, 1e8),  "inferno"),
     "rate":   ("incoming photon rate [1/s]", True, (1e30, 1e50), "cubehelix"),
+    "lit":    ("reached by AGN photons",     False, (0.0, 1.0),  "gray"),
 }
+SOURCE_FIELD = {"lit": "rate"}   # derived fields and the output column they come from
 
 p = argparse.ArgumentParser()
 p.add_argument("outdir")
@@ -37,6 +40,7 @@ p.add_argument("--centre", type=float, nargs=3, required=True)
 p.add_argument("--field", default="xHI", choices=list(FIELDS))
 p.add_argument("--vrange", type=float, nargs=2, default=None)
 p.add_argument("--plane", default="xz", choices=["xy", "xz", "yz"])
+p.add_argument("--rmax", type=float, default=None, help="radius of the run region, i.e. maxRadius (default: largest cell distance / 1.2)")
 p.add_argument("--width", type=float, default=None, help="map width (default: diameter of the run region)")
 p.add_argument("--offset", type=float, nargs=2, default=[0.0, 0.0], help="shift the view within the plane")
 p.add_argument("--res", type=int, default=800)
@@ -55,7 +59,8 @@ print(f"{len(files)} outputs, {files[0]} ... {files[-1]}")
 first = read_output(files[0])
 pos = first[["x", "y", "z"]].to_numpy()
 c = np.array(a.centre)
-rmax = np.sqrt(((pos - c)**2).sum(axis=1)).max()
+# VoroLite keeps cells out to 1.2 maxRadius as a buffer; rays stop at maxRadius, so only that region is shown
+rmax = a.rmax or np.sqrt(((pos - c)**2).sum(axis=1)).max() / 1.2
 i, j, k = {"xy": (0, 1, 2), "xz": (0, 2, 1), "yz": (1, 2, 0)}[a.plane]
 half = (a.width or 2 * rmax) / 2
 u = np.linspace(-half, half, a.res) + a.offset[0]
@@ -66,7 +71,7 @@ pts[:, i], pts[:, j] = U.ravel(), V.ravel()
 pts += c
 print("finding the cell under each pixel...")
 _, nearest = cKDTree(pos).query(pts, workers=-1)
-outside = (np.sqrt(((pos[nearest] - c)**2).sum(axis=1)) > 0.999 * rmax).reshape(U.shape)
+outside = (np.sqrt(((pts - c)**2).sum(axis=1)) > rmax).reshape(U.shape)
 nearest = nearest.reshape(U.shape)
 index0 = first["index"].to_numpy()
 
@@ -84,10 +89,13 @@ ax.set_xlabel(f"{names[i]} - {names[i]}_source"); ax.set_ylabel(f"{names[j]} - {
 title = ax.set_title("")
 
 def frame(n):
-    d = read_output(files[n], coords=False, fields=[a.field])
+    column = SOURCE_FIELD.get(a.field, a.field)
+    d = read_output(files[n], coords=False, fields=[column])
     if not np.array_equal(d["index"].to_numpy(), index0):
         raise ValueError(f"{files[n]} has different cells from the first output")
-    vals = d[a.field].to_numpy()[nearest].astype(float)
+    vals = d[column].to_numpy()[nearest].astype(float)
+    if a.field == "lit":
+        vals = (vals > 0).astype(float)
     if logscale:
         vals = np.maximum(vals, vr[0])
     vals[outside] = np.nan

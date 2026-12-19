@@ -129,7 +129,7 @@ Lengths, positions and times are in the code units of the snapshot. Default valu
 
 The scripts in `analysis/` read text or HDF5 outputs (`read_vorolite.py` does the reading) and take the snapshot where they need velocities, masses or densities. Run any of them with `-h` for the options.
 
-- `make_video.py`: Video of a slice through the source, one frame per output (neutral fraction, HII or HeIII fraction, temperature or photon rate). Uses ffmpeg if available, otherwise writes a GIF.
+- `make_video.py`: Video of a slice through the source, one frame per output (neutral fraction, HII or HeIII fraction, temperature, photon rate, or which cells the AGN light has reached). Uses ffmpeg if available, otherwise writes a GIF.
 - `plot_output.py`: Slices through the source and radial profiles.
 - `phase_diagram.py`: Density-temperature diagrams coloured by ionisation, for all gas and for outflowing gas.
 - `outflow_phases.py`: Share of cool neutral, cool photoionised and hot gas in each velocity bin of the outflow, and their density distributions.
