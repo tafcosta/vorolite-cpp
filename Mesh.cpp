@@ -246,7 +246,7 @@ double Mesh::getHeIIIFraction(int iCell){
 	return cellHeIIIFraction[iCell];
 }
 
-std::vector<float> Mesh::getCoordinates(int iCell){
+const std::array<double, 3>& Mesh::getCoordinates(int iCell){
 	return cellCoordinates[iCell];
 }
 
@@ -279,8 +279,8 @@ void Mesh::setHeIIIFraction(int iCell, double newValue){
 }
 
 void Mesh::getNumCellsInRegion(){
-    std::vector<std::vector<float>> filteredCoordinates;
-    std::vector<std::vector<float>> filteredVelocities;
+    std::vector<std::array<double, 3>> filteredCoordinates;
+    std::vector<std::array<float, 3>> filteredVelocities;
     std::vector<double> filteredDensity;
     std::vector<double> filteredSpecificInternalEnergy;
     std::vector<double> filteredMasses;
@@ -288,12 +288,11 @@ void Mesh::getNumCellsInRegion(){
     std::vector<double> filteredElectronAbundance;
     std::vector<int64_t> filteredIDs;
     std::vector<int> filteredCellIndices;
-	std::vector<float> cellPos;
 
 	int startCell = findHostCellID(sourcePosition, -1)[0];
 
 	for(int iCell = 0; iCell < numCells; iCell++){
-		cellPos   = cellCoordinates[iCell];
+		const std::array<double, 3>& cellPos = cellCoordinates[iCell];
         double dx = cellPos[0] - cellCoordinates[startCell][0];
         double dy = cellPos[1] - cellCoordinates[startCell][1];
         double dz = cellPos[2] - cellCoordinates[startCell][2];
@@ -447,9 +446,9 @@ std::vector<std::vector<int>> Mesh::readNeighbourList(const std::string& filenam
     return neighbours;
 }
 
-double Mesh::squaredDistance(const std::vector<float>& point1, const std::vector<double>& point2) {
+double Mesh::squaredDistance(const std::array<double, 3>& point1, const std::vector<double>& point2) {
     double dist = 0.0;
-    for (size_t i = 0; i < point1.size(); ++i) {
+    for (size_t i = 0; i < 3; ++i) {
         dist += (point1[i] - point2[i]) * (point1[i] - point2[i]);
     }
     return dist;
@@ -544,16 +543,13 @@ void Mesh::appendCoordinates(H5::H5File& file) {
     hsize_t dims[2];
     space.getSimpleExtentDims(dims);
 
-    std::vector<float> buffer(dims[0] * dims[1]);
-    dataset.read(buffer.data(), H5::PredType::NATIVE_FLOAT);
+    // Read in double whatever the file stores: positions rounded to float (~1e-6 kpc at 10 kpc) misplace
+    // the faces of the smallest cells, and rays then lose their way.
+    std::vector<double> buffer(dims[0] * dims[1]);
+    dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
 
-    for (hsize_t i = 0; i < dims[0]; ++i) {
-        std::vector<float> row(dims[1]);
-        for (hsize_t j = 0; j < dims[1]; ++j) {
-            row[j] = buffer[i * dims[1] + j];
-        }
-        cellCoordinates.push_back(std::move(row));
-    }
+    for (hsize_t i = 0; i < dims[0]; ++i)
+        cellCoordinates.push_back({buffer[3 * i], buffer[3 * i + 1], buffer[3 * i + 2]});
 }
 
 void Mesh::appendVelocities(H5::H5File& file) {
@@ -566,13 +562,8 @@ void Mesh::appendVelocities(H5::H5File& file) {
     std::vector<float> buffer(dims[0] * dims[1]);
     dataset.read(buffer.data(), H5::PredType::NATIVE_FLOAT);
 
-    for (hsize_t i = 0; i < dims[0]; ++i) {
-        std::vector<float> row(dims[1]);
-        for (hsize_t j = 0; j < dims[1]; ++j) {
-            row[j] = buffer[i * dims[1] + j];
-        }
-        cellVelocities.push_back(std::move(row));
-    }
+    for (hsize_t i = 0; i < dims[0]; ++i)
+        cellVelocities.push_back({buffer[3 * i], buffer[3 * i + 1], buffer[3 * i + 2]});
 }
 
 // Optional: Arepo writes ElectronAbundance (n_e / n_H) when cooling is on.

@@ -9,6 +9,7 @@
 #define MESH_H_
 
 #include "common_includes.h"
+#include <array>
 
 // How cell temperatures are set. They are not evolved by the radiation.
 struct TemperatureSettings {
@@ -66,8 +67,8 @@ public:
 	bool hasElectronAbundance = false;
 
 	TemperatureSettings temperatureSettings;
-    std::vector<std::vector<float>> cellVelocities;
-    std::vector<std::vector<float>> cellCoordinates;
+    std::vector<std::array<float, 3>> cellVelocities;
+    std::vector<std::array<double, 3>> cellCoordinates;   // double: the ray walk builds faces from these
 
     // Ionisation state at the start of the step (old) and averaged over the step (pred), used by the RT passes
     std::vector<double> xH_old,  xH_pred;    // HII / H
@@ -89,7 +90,7 @@ public:
 	double getHNumberDensity_in_cgs(int iCell);
 	double getHeNumberDensity_in_cgs(int iCell);
 	double getVolume_in_cgs(int iCell);
-	std::vector<float> getCoordinates(int iCell);
+	const std::array<double, 3>& getCoordinates(int iCell);
 
 	double getMeanMolecularWeight(int iCell);
 	double getSpecificInternalEnergy(int iCell);
@@ -159,7 +160,7 @@ private:
 
 	void getNumCellsInRegion();
 	void readSnapshot(const std::string& snapshotFile);
-	double squaredDistance(const std::vector<float>& point1, const std::vector<double>& point2);
+	double squaredDistance(const std::array<double, 3>& point1, const std::vector<double>& point2);
 
 protected:
 	std::string fileMeshIndices;

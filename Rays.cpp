@@ -48,6 +48,7 @@ Rays::Rays(const std::vector<FrequencyGroup>& groups, double dustAbsorptionOpaci
 	rayWeight    = std::vector<double>(nRays, 0.0);
 	insideDomain = std::vector<char>(nRays, 1);
 	flagRay      = std::vector<char>(nRays, 0);
+	consecutiveRelocations = std::vector<unsigned char>(nRays, 0);
 
 	initializeDirections();
 	assignToHealpix(Nside);
@@ -71,7 +72,7 @@ void Rays::setNumRays(){
 // One ray per cell, aimed from the centre of the source's host cell at that cell's centre.
 // The host cell itself gets no ray (it would have no direction), and it is skipped from here on.
 void Rays::initializeDirections() {
-	const std::vector<float>& origin = mesh.cellCoordinates[startCell];
+	const std::array<double, 3>& origin = mesh.cellCoordinates[startCell];
 
 	for (int iRay = 0; iRay < nRays; ++iRay) {
 		if (rayTargetCell[iRay] == startCell) {
@@ -79,7 +80,7 @@ void Rays::initializeDirections() {
 			continue;
 		}
 
-		const std::vector<float>& cellPos = mesh.cellCoordinates[rayTargetCell[iRay]];
+		const std::array<double, 3>& cellPos = mesh.cellCoordinates[rayTargetCell[iRay]];
 		const double dx = cellPos[0] - origin[0];
 		const double dy = cellPos[1] - origin[1];
 		const double dz = cellPos[2] - origin[2];
@@ -145,16 +146,19 @@ int Rays::travelToNextCell(int iCell, int iRay, bool verbose){
 	exitCell = modifyExitCellIfOnInterface(iCell, iRay, exitCell, distanceToExit, verbose);
 
 	if (exitCell == -1) {
-		std::cerr << "Ray " << iRay << ": no exit cell found from cell " << iCell
-		          << ". You need a larger domain buffer size." << std::endl;
+		// No face ahead. Usually the last overshoot left the ray just on the far side of a face, so it already
+		// sits in a neighbour: relocate it there and carry on. Stop only if that fails repeatedly.
+		const int host = mesh.findHostCellID(rayPosition[iRay], iCell)[0];
+		if (host != iCell && consecutiveRelocations[iRay] < maxConsecutiveRelocations) {
+			flagRay[iRay] |= flagRelocated;
+			++consecutiveRelocations[iRay];
+			return host;
+		}
 		insideDomain[iRay] = false;
-		flagRay[iRay] = true;
+		flagRay[iRay] |= flagStopped;
 		return -1;
 	}
-
-	if (distanceToExit < 1e-10)
-		std::cerr << "Warning: distanceToExit = " << distanceToExit
-		          << ". You seem to have ended up on an edge; how did you do that?!" << std::endl;
+	consecutiveRelocations[iRay] = 0;
 
 	// Segment of the ray inside iCell: from where it entered (including any overshoot carried over)
 	// to the exit face, cut at maxRadius.
@@ -218,7 +222,7 @@ double Rays::getOvershootDistance(int exitCell, int iRay, bool verbose){
 
 	if (verbose)
 		std::cout << "Ray " << iRay << ": could not place the ray inside cell " << exitCell << "\n";
-	flagRay[iRay] = true;
+	flagRay[iRay] |= flagOvershoot;
 	return overshoot;
 }
 
@@ -226,7 +230,7 @@ int Rays::modifyExitCellIfOnInterface(int iCell, int iRay, int exitCell, double 
 	if (exitCell == -1)
 		return exitCell;
 
-	const std::vector<float>& cellPos = mesh.cellCoordinates[iCell];
+	const std::array<double, 3>& cellPos = mesh.cellCoordinates[iCell];
 	std::vector<double> normalVector(3, 0.0);
 	std::vector<double> pointOnInterface(3, 0.0);
 	std::vector<double> positionTmp(3, 0.0);
@@ -237,13 +241,13 @@ int Rays::modifyExitCellIfOnInterface(int iCell, int iRay, int exitCell, double 
 	const int targetCell = mesh.findHostCellID(positionTmp, exitCell)[0];
 
 	if (targetCell != exitCell && targetCell != iCell) {
-		flagRay[iRay] = true;
+		flagRay[iRay] |= flagInterface;
 		if (verbose)
 			std::cout << "Interface issue: iCell = " << iCell << ", exitCell = " << exitCell
 			          << ", wants to be in cell = " << targetCell << std::endl;
 
 		for (int neighbour : mesh.neighbourList[iCell]) {
-			const std::vector<float>& neighbourPos = mesh.cellCoordinates[neighbour];
+			const std::array<double, 3>& neighbourPos = mesh.cellCoordinates[neighbour];
 
 			for (int i = 0; i < 3; i++) {
 				normalVector[i] = neighbourPos[i] - cellPos[i];
@@ -274,12 +278,12 @@ int Rays::modifyExitCellIfOnInterface(int iCell, int iRay, int exitCell, double 
 }
 
 int Rays::findExitCellAndSetDistance(int iCell, int iRay, int& exitCell, double& distanceToExit, bool verbose){
-	const std::vector<float>& cellPos = mesh.cellCoordinates[iCell];
+	const std::array<double, 3>& cellPos = mesh.cellCoordinates[iCell];
 	std::vector<double> normalVector(3, 0.0);
 	std::vector<double> pointOnInterface(3, 0.0);
 
 	for (int neighbour : mesh.neighbourList[iCell]) {
-		const std::vector<float>& neighbourPos = mesh.cellCoordinates[neighbour];
+		const std::array<double, 3>& neighbourPos = mesh.cellCoordinates[neighbour];
 
 		for (int i = 0; i < 3; i++) {
 			normalVector[i] = neighbourPos[i] - cellPos[i];
@@ -341,7 +345,7 @@ void Rays::outputResults(const std::string& ofileName) {
 		           << std::setw(10) << std::fixed << std::setprecision(3) << phi[i]
 		           << std::setw(15) << std::scientific << std::setprecision(6) << columnHI[i]
 		           << std::setw(15) << std::fixed << std::setprecision(6) << distanceTravelled[i]
-		           << std::setw(6)  << flagRay[i]
+		           << std::setw(6)  << static_cast<int>(flagRay[i])
 		           << std::setw(10) << rayTargetCell[i]
 		           << std::endl;
 	}
@@ -358,10 +362,17 @@ void Rays::calculateRays(){
 			iCell = travelToNextCell(iCell, iRay, false);
 	}
 
-	const int nFlagged = std::count(flagRay.begin(), flagRay.end(), 1);
-	if (nFlagged > 0)
-		std::cout << "Warning: " << nFlagged << " of " << nRays
-		          << " rays were flagged (no exit cell, interface ambiguity or overshoot failure)." << std::endl;
+	int64_t nFlag[4] = {0, 0, 0, 0};
+	for (char f : flagRay)
+		for (int b = 0; b < 4; ++b)
+			if (f & (1 << b))
+				++nFlag[b];
+	std::cout << "Ray walk: " << nRays << " rays; interface ambiguities resolved on " << nFlag[0]
+	          << ", overshoot failures on " << nFlag[1] << ", relocated after losing the exit face " << nFlag[3]
+	          << ", stopped early " << nFlag[2] << std::endl;
+	if (nFlag[2] > 0)
+		std::cout << "Warning: " << nFlag[2] << " rays stopped before maxRadius; cells behind them get no light "
+		          << "from those rays (see 'stopped' in the photon budget)." << std::endl;
 
 	flattenPaths();
 }

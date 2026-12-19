@@ -261,14 +261,14 @@ void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double ti
 		write1("Temperature", T.data(), H5::PredType::NATIVE_FLOAT);
 
 		if (withCoordinates) {
-			std::vector<float> xyz(3 * n);
+			std::vector<double> xyz(3 * n);
 			for (hsize_t i = 0; i < n; i++)
 				for (int k = 0; k < 3; k++)
 					xyz[3 * i + k] = mesh.cellCoordinates[i][k];
 			const hsize_t dims[2] = { n, 3 };
 			H5::DataSpace space(2, dims);
-			H5::DataSet ds = file.createDataSet("Coordinates", H5::PredType::NATIVE_FLOAT, space, props(2, dims));
-			ds.write(xyz.data(), H5::PredType::NATIVE_FLOAT);
+			H5::DataSet ds = file.createDataSet("Coordinates", H5::PredType::NATIVE_DOUBLE, space, props(2, dims));
+			ds.write(xyz.data(), H5::PredType::NATIVE_DOUBLE);
 		}
 
 		H5::Attribute at = file.createAttribute("Time", H5::PredType::NATIVE_DOUBLE, H5::DataSpace(H5S_SCALAR));
@@ -289,7 +289,7 @@ void writeIonisationState(const std::string& fileName, Mesh& mesh, double time) 
 	outFile << std::setprecision(15) << std::scientific;
 	for (int iCell = 0; iCell < mesh.numCells; ++iCell) {
 		outFile << mesh.getIndex(iCell) << " ";
-		for (float coord : mesh.cellCoordinates[iCell])
+		for (double coord : mesh.cellCoordinates[iCell])
 			outFile << coord << " ";
 		outFile << mesh.getHIIFraction(iCell) << " "
 		        << mesh.getHeIIFraction(iCell) << " "
@@ -303,20 +303,20 @@ void writeIonisationState(const std::string& fileName, Mesh& mesh, double time) 
 // Where the source's photons went in the last RT pass, and total recombinations, in photons/s.
 // In ionisation equilibrium, photoionisations of each species balance its recombinations.
 void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, double luminosity) {
-	double absHI = 0.0, absHeI = 0.0, absHeII = 0.0, escaped = 0.0;
+	double absHI = 0.0, absHeI = 0.0, absHeII = 0.0, escaped = 0.0, stopped = 0.0;
 	for (int c = 0; c < mesh.numCells; c++) {
 		absHI   += mesh.getPhotonAbsorptionRateHI(c);
 		absHeI  += mesh.getPhotonAbsorptionRateHeI(c);
 		absHeII += mesh.getPhotonAbsorptionRateHeII(c);
 	}
 	for (int r = 0; r < rays.nRays; r++)
-		escaped += rays.finalLuminosity[r];
+		(rays.flagRay[r] & Rays::flagStopped ? stopped : escaped) += rays.finalLuminosity[r];
 	const auto rec = photochemistry.getRecombinationTotals();
 
 	std::cout << std::scientific << std::setprecision(6)
 	          << "  photons/s: source " << luminosity << ", absorbed HI " << absHI << ", HeI " << absHeI
-	          << ", HeII " << absHeII << ", escaped at maxRadius " << escaped
-	          << ", rest (dust, in transit, empty pixels) " << luminosity - absHI - absHeI - absHeII - escaped << "\n"
+	          << ", HeII " << absHeII << ", escaped at maxRadius " << escaped << ", left on stopped rays " << stopped
+	          << ", rest (dust, in transit, empty pixels) " << luminosity - absHI - absHeI - absHeII - escaped - stopped << "\n"
 	          << "  recombinations/s: HII " << rec.HII << ", HeII " << rec.HeII << ", HeIII " << rec.HeIII
 	          << std::defaultfloat << std::endl;
 }

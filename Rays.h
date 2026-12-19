@@ -56,7 +56,11 @@ public:
 	std::vector<PathEntry> path;
 
 	std::vector<char> insideDomain;      // char, not bool: written concurrently by threads
+	// Bit flags per ray: what went wrong geometrically while it was walked through the mesh.
+	enum RayFlag : char { flagInterface = 1, flagOvershoot = 2, flagStopped = 4, flagRelocated = 8 };
 	std::vector<char> flagRay;
+	std::vector<unsigned char> consecutiveRelocations;
+	static constexpr int maxConsecutiveRelocations = 8;
 
 	static constexpr double speedOfLight = 2.99792458e10;  // cm/s
 
