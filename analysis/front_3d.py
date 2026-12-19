@@ -37,6 +37,7 @@ p.add_argument("--outputs", type=int, nargs="*", default=None, help="output numb
 p.add_argument("--res", type=int, default=128, help="grid cells per side")
 p.add_argument("--rmax", type=float, default=None, help="radius of the run region (default: largest cell distance / 1.2)")
 p.add_argument("--smooth", type=float, default=0.8, help="Gaussian smoothing of the surfaces, in grid cells")
+p.add_argument("--nrays", type=int, default=6000, help="light rays drawn from the AGN (each stops where the light stops)")
 p.add_argument("--time-unit-yr", type=float, default=9.778e8)
 p.add_argument("--out", default="front3d.html")
 a = p.parse_args()
@@ -85,6 +86,30 @@ def surface(field, level, colour_grid=None):
     return m
 
 
+# Light rays for display: evenly spread directions (Fibonacci sphere), each drawn out to where the light stops
+nr = a.nrays
+k = np.arange(nr) + 0.5
+cos_t = 1 - 2 * k / nr
+phi_r = np.pi * (1 + 5**0.5) * k
+sin_t = np.sqrt(1 - cos_t**2)
+dirs = np.column_stack([sin_t * np.cos(phi_r), sin_t * np.sin(phi_r), cos_t])
+nsteps = 2 * a.res
+radii = (np.arange(nsteps) + 1) / nsteps * rmax
+samples = np.clip(np.round((dirs[:, None, :] * radii[None, :, None] + rmax) / spacing).astype(int), 0, a.res - 1)
+skip = int(np.ceil(3 * spacing / (rmax / nsteps)))   # the AGN's own cell gets no incoming photons: start past it
+
+
+def ray_lengths(lit):
+    on = lit[samples[..., 0], samples[..., 1], samples[..., 2]]
+    on[:, :skip] = True
+    dark = ~on
+    first = np.where(dark.any(axis=1), dark.argmax(axis=1), nsteps)
+    length = np.where(first > 0, radii[np.minimum(first, nsteps) - 1], 0.0)
+    if not lit.any():
+        length[:] = 0.0
+    return base64.b64encode(np.round(length / rmax * 255).astype(np.uint8).tobytes()).decode()
+
+
 frames = []
 for f in chosen:
     d = read_output(f, coords=False, fields=["rate"])
@@ -94,7 +119,7 @@ for f in chosen:
     t = d["time"].iloc[0] * a.time_unit_yr
     label = f"t = {t / 1e3:.3g} kyr" if t < 1e6 else f"t = {t / 1e6:.3g} Myr"
     s = surface(lit, 0.5)
-    frames.append({"label": label, "mesh": s, "litFraction": float(lit.sum() / inside.sum())})
+    frames.append({"label": label, "mesh": s, "litFraction": float(lit.sum() / inside.sum()), "rays": ray_lengths(lit)})
     print(f"  {os.path.basename(f)}: {label}, {100 * frames[-1]['litFraction']:.1f}% of the region lit, "
           f"{0 if s is None else s['nf']} triangles")
 
@@ -140,7 +165,8 @@ if a.snap and a.clouds == "outflow":
 elif a.snap:
     clouds, dense = dense, None
 
-data = {"rmax": float(rmax), "res": a.res, "frames": frames, "clouds": clouds, "cloudLabel": cloud_label,
+data = {"rmax": float(rmax), "res": a.res, "frames": frames,
+        "dirs": base64.b64encode(dirs.astype(np.float32).tobytes()).decode(), "clouds": clouds, "cloudLabel": cloud_label,
         "colourbar": colourbar, "dense": dense}
 html = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Radiation front</title>
@@ -156,7 +182,8 @@ html = r"""<!DOCTYPE html>
  <div><span id="time"></span> <span id="lit" style="opacity:0.75"></span></div>
  <div style="margin-top:6px"><input id="slider" type="range" min="0" step="1" value="0">
   <button id="play">Play</button></div>
- <div style="margin-top:6px"><span class="key" style="background:#ff9e2c;margin-left:0"></span>edge of the region reached by AGN light
+ <div style="margin-top:6px"><span class="key" style="background:#ffd27a;margin-left:0"></span><label><input id="showRays" type="checkbox" checked> AGN light</label>
+  <span class="key" style="background:#ff9e2c"></span><label><input id="showFront" type="checkbox"> edge of the lit region</label>
   <span id="cloudkey"><span class="key" style="background:#7d93b8"></span><label><input id="showClouds" type="checkbox" checked> <span id="cloudlabel">dense clouds</span></label></span></div>
  <div id="densekey" style="margin-top:6px; display:none"><span class="key" style="background:#9aa4b2;margin-left:0"></span><label><input id="showDense" type="checkbox" checked> all dense clouds (they cast the shadows)</label></div>
  <div id="cbar" style="margin-top:6px; display:none">v<sub>r</sub> <span id="cbmin"></span>
@@ -169,6 +196,10 @@ html = r"""<!DOCTYPE html>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 const D = __DATA__;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
@@ -200,6 +231,46 @@ const frontMat = new THREE.MeshStandardMaterial({ color: 0xff9e2c, roughness: 0.
   transparent: true, opacity: 0.72, depthWrite: false });
 const cloudMat = new THREE.MeshStandardMaterial({ color: 0x7d93b8, roughness: 0.8, side: THREE.DoubleSide });
 const fronts = D.frames.map(f => { const m = makeMesh(f.mesh, frontMat); if (m) { m.visible = false; scene.add(m); } return m; });
+let showFront = false;
+document.getElementById('showFront').onchange = e => { showFront = e.target.checked; show(+slider.value); };
+
+// Light: a line from the AGN along each ray direction, out to where the light stops; bright and white near the
+// AGN, fading to orange. Additive blending makes overlapping rays glow; the bloom pass adds the halo.
+const dirs = decode(D.dirs, Float32Array), nRays = dirs.length / 3;
+// Two segments per ray: fading in from the AGN (where all rays overlap) to full brightness, then out to orange
+const rayPos = new Float32Array(nRays * 12), rayCol = new Float32Array(nRays * 12);
+const rayGeo = new THREE.BufferGeometry();
+rayGeo.setAttribute('position', new THREE.BufferAttribute(rayPos, 3));
+rayGeo.setAttribute('color', new THREE.BufferAttribute(rayCol, 3));
+const rays = new THREE.LineSegments(rayGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true,
+  opacity: Math.min(1, 1500 / nRays), blending: THREE.AdditiveBlending, depthWrite: false }));
+scene.add(rays);
+document.getElementById('showRays').onchange = e => { rays.visible = e.target.checked; };
+const lengths = D.frames.map(f => decode(f.rays, Uint8Array));
+function setRays(i) {
+  const L = lengths[i];
+  const set = (arr, o, x, y, z) => { arr[o] = x; arr[o + 1] = y; arr[o + 2] = z; };
+  for (let r = 0; r < nRays; r++) {
+    const len = L[r] / 255 * D.rmax, knee = Math.min(len, 0.15 * D.rmax), fade = 1 - 0.75 * L[r] / 255;
+    const dx = dirs[3 * r], dy = dirs[3 * r + 1], dz = dirs[3 * r + 2], o = 12 * r;
+    set(rayPos, o, 0, 0, 0);                         set(rayCol, o, 0, 0, 0);
+    set(rayPos, o + 3, dx * knee, dy * knee, dz * knee); set(rayCol, o + 3, 1.0, 0.9, 0.7);
+    set(rayPos, o + 6, dx * knee, dy * knee, dz * knee); set(rayCol, o + 6, 1.0, 0.9, 0.7);
+    set(rayPos, o + 9, dx * len, dy * len, dz * len);    set(rayCol, o + 9, 1.0 * fade, 0.42 * fade, 0.06 * fade);
+  }
+  rayGeo.attributes.position.needsUpdate = true; rayGeo.attributes.color.needsUpdate = true;
+  rayGeo.computeBoundingSphere();
+}
+
+// Glow around the AGN
+const glowCanvas = document.createElement('canvas'); glowCanvas.width = glowCanvas.height = 128;
+const gctx = glowCanvas.getContext('2d'), grad = gctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+grad.addColorStop(0, 'rgba(255,250,235,1)'); grad.addColorStop(0.15, 'rgba(255,210,140,0.8)');
+grad.addColorStop(0.5, 'rgba(255,140,40,0.18)'); grad.addColorStop(1, 'rgba(255,120,20,0)');
+gctx.fillStyle = grad; gctx.fillRect(0, 0, 128, 128);
+const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(glowCanvas),
+  blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+glow.scale.set(0.22 * D.rmax, 0.22 * D.rmax, 1); scene.add(glow);
 if (D.clouds && D.clouds.c) { cloudMat.vertexColors = true; cloudMat.color.set(0xffffff); }
 document.getElementById('cloudlabel').textContent = D.cloudLabel;
 if (D.colourbar) { document.getElementById('cbar').style.display = 'block';
@@ -213,8 +284,9 @@ document.getElementById('showDense').onchange = e => { if (dense) dense.visible 
 const clouds = makeMesh(D.clouds, cloudMat); if (clouds) scene.add(clouds); else document.getElementById('cloudkey').style.display = 'none';
 document.getElementById('showClouds').onchange = e => { if (clouds) clouds.visible = e.target.checked; };
 
-const agn = new THREE.Mesh(new THREE.SphereGeometry(0.015 * D.rmax, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+const agn = new THREE.Mesh(new THREE.SphereGeometry(0.012 * D.rmax, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
 scene.add(agn);
+scene.background = new THREE.Color(0x05070b);
 const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(
   Array.from({ length: 128 }, (_, i) => new THREE.Vector3(D.rmax * Math.cos(i / 128 * 2 * Math.PI), D.rmax * Math.sin(i / 128 * 2 * Math.PI), 0))),
   new THREE.LineBasicMaterial({ color: 0x3d4a5c }));
@@ -223,7 +295,8 @@ const axes = new THREE.AxesHelper(0.25 * D.rmax); scene.add(axes);
 
 const slider = document.getElementById('slider'); slider.max = D.frames.length - 1;
 function show(i) {
-  fronts.forEach((m, k) => { if (m) m.visible = (k === i); });
+  fronts.forEach((m, k) => { if (m) m.visible = showFront && (k === i); });
+  setRays(i);
   document.getElementById('time').textContent = D.frames[i].label;
   document.getElementById('lit').textContent = '  ' + (100 * D.frames[i].litFraction).toFixed(1) + '% of the region lit';
 }
@@ -236,8 +309,13 @@ document.getElementById('play').onclick = e => {
   e.target.textContent = 'Pause';
   timer = setInterval(() => { slider.value = (+slider.value + 1) % D.frames.length; show(+slider.value); }, 900);
 };
-addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
-(function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.45, 0.7));
+composer.addPass(new OutputPass());
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
+(function loop() { requestAnimationFrame(loop); controls.update(); composer.render(); })();
 </script></body></html>
 """
 with open(a.out, "w") as fh:
