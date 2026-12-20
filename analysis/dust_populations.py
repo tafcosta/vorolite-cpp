@@ -1,7 +1,7 @@
 """Heating and mid-IR emission of each dust population (grain size x composition) in the AGN radiation field.
 
   python dust_populations.py HIIfraction_NNN.hdf5 snap_NNN.hdf5 --centre 10 10 10 [--axis 0 0 1]
-         [--transfer-field DGR] [--sizes 0.01 0.1 1] [--types 0 1 2] [--type-materials graphite silicate mixture]
+         [--transfer-field DGR] [--sizes 0.01 0.1 1] [--types 0 1 2] [--type-materials silicate graphite mixture]
          [--distance 0.15] [--aperture 0.12]
 
 Needs a VoroLite run with dustField set (output dataset DustAbsorbedPowerGroup, with the group energies and the
@@ -46,8 +46,8 @@ p.add_argument("--transfer-field", default="DGR", help="the dustField used in th
 p.add_argument("--tracer", default="DustGasRatio_a{a}_type{t}", help="name pattern of the population tracers")
 p.add_argument("--sizes", nargs="+", default=["0.01", "0.1", "1"], help="grain radii in um, as written in the tracer names")
 p.add_argument("--types", nargs="+", default=["0", "1", "2"])
-p.add_argument("--type-materials", nargs="+", default=["graphite", "silicate", "mixture"],
-               help="material of each type, in the order of --types (check with the simulation setup)")
+p.add_argument("--type-materials", nargs="+", default=["silicate", "graphite", "mixture"],
+               help="material of each type, in the order of --types (Arepo dust model: 0 silicate, 1 graphite, 2 mixed)")
 p.add_argument("--distance", type=float, default=0.15)
 p.add_argument("--aperture", type=float, default=0.12)
 a = p.parse_args()
