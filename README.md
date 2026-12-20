@@ -136,6 +136,7 @@ The scripts in `analysis/` read text or HDF5 outputs (`read_vorolite.py` does th
 - `plot_output.py`: Slices through the source and radial profiles.
 - `dust_populations.py`: For runs with `dustField`: recovers the radiation field per frequency group from `DustAbsorbedPowerGroup`, then treats each grain population (size x composition tracer, e.g. `DustGasRatio_a0.1_type1`) as test grains in it: equilibrium temperatures, absorbed power, emission in the five MIRI bands and a blackbody fit to 10-21 um as in Haidar et al.
 - `dust_heating.py`: For runs with `dustField`: the radiation field seen by the dust in the cones and the disc plane, equilibrium dust temperatures for three grain sizes, and the power absorbed by dust in apertures along the axis (the most IR the dust there can emit).
+- `luminosity_scaling.py`: Compares several runs (one per AGN luminosity): kinetic power of the photoionised outflow, its share of the whole outflow and ratio to the rest, and its electron density (mass- and emission-weighted), with power-law slopes.
 - `outflow_energetics.py`: Mass, radial momentum, kinetic and thermal energy of the outflow by phase (cool neutral, cool photoionised, hot), and momentum and energy outflow rates through spherical shells, in units of L_bol/c and L_bol.
 - `phase_diagram.py`: Density-temperature diagrams coloured by ionisation, for all gas and for outflowing gas.
 - `outflow_phases.py`: Share of cool neutral, cool photoionised and hot gas in each velocity bin of the outflow, and their density distributions.
