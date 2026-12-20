@@ -1,0 +1,23 @@
+# Iliev et al. (2006) test 3: I-front trapping in a dense clump and its shadow. Plane-parallel flux of 1e6 photons/s/cm^2
+# (1e5 K blackbody) from the x = 0 face, emulated by a point source 1 Mpc away: lumTotal = 1e6 * 4 pi (1 Mpc)^2.
+cosmo = false
+hydrogenMassFraction = 1.0
+lightTravel = false
+temperatureMode = snapshot
+sourceLocation = -1000.0, 3.3, 3.3
+maxRadius = 1012
+lumTotal = 1.1965e56
+timeMax = 0.015341
+nOutputs = 15
+dtime = 0.00005
+Nside = 2048
+outputFormat = hdf5
+frequencyGroups = 13.598, 16, 20, 27, 40, 70, 150, 1000
+spectrum = blackbody
+blackbodyTemperature = 1e5
+thermalEvolution = true
+coolingBaseline = false
+minimumTemperature = 10
+meshFile = tests/iliev/data3/tess.dat
+snapFile = tests/iliev/data3/snap.hdf5
+outputDirectory = tests/iliev/out3/

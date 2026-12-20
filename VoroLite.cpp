@@ -28,6 +28,7 @@ struct RunParameters {
 	double firstOutputTime    = 0.0;        // first output time for log spacing (0: timeMax / 1000)
 
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
+	bool lightTravel = true;   // false: infinite speed of light
 	std::string dustField;   // snapshot field with the dust-to-gas mass ratio (e.g. DGR); empty = no dust from snapshot
 
 	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
@@ -116,6 +117,7 @@ int main(int argc, char* argv[]) {
 		tMesh.end();
 
 		Rays rays(groups, par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
+		rays.lightTravel = par.lightTravel;
 		Photochemistry photochemistry(mesh);
 		photochemistry.initialiseIonisation();
 		photochemistry.initialiseThermal();
@@ -448,6 +450,8 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "constantTemperature")    par.temperature.constantTemperature = std::stod(value);
 		else if (key == "starFormingTemperature") par.temperature.starFormingTemperature = std::stod(value);
 		else if (key == "meanMolecularWeight")    par.temperature.meanMolecularWeight = std::stod(value);
+		else if (key == "hydrogenMassFraction")   par.temperature.hydrogenMassFraction = std::stod(value);
+		else if (key == "lightTravel")            par.lightTravel = parseBool(key, value);
 		else if (key == "thermalEvolution")       par.temperature.thermalEvolution = parseBool(key, value);
 		else if (key == "coolingBaseline")        par.temperature.coolingBaseline = parseBool(key, value);
 		else if (key == "minimumTemperature")     par.temperature.minimumTemperature = std::stod(value);

@@ -1,3 +1,4 @@
+#include <limits>
 /*
  * Rays.cpp
  *
@@ -449,7 +450,8 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 
 	const double tMid = time + 0.5 * dtime;
 	const double luminosity = source.getLuminosity(tMid);
-	const double lightTravelDistance = speedOfLight * tMid / mesh.unitVelocity;   // internal length units
+	const double lightTravelDistance = lightTravel ? speedOfLight * tMid / mesh.unitVelocity   // internal length units
+	                                               : std::numeric_limits<double>::infinity();
 
 	int nThreads = 1;
 #ifdef _OPENMP

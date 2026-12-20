@@ -88,3 +88,6 @@ meshcheck
 # local run files (parameter files, job scripts) that should not be committed
 local/
 __pycache__/
+tests/iliev/data*/
+tests/iliev/out*/
+tests/iliev/*.png

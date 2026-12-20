@@ -32,6 +32,7 @@ public:
 	std::vector<double> sigmaHI_int, sigmaHeI_int, sigmaHeII_int;
 
 	double maxRadius;
+	bool lightTravel = true;           // false: infinite speed of light (as in the Iliev et al. 2006 tests)
 	int64_t Nside;
 	int nRays;
 

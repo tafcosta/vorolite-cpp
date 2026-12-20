@@ -20,6 +20,7 @@ struct TemperatureSettings {
 	double constantTemperature = 1e4;       // K, for mode = constant
 	double starFormingTemperature = 1e4;    // K, for cells with SFR > 0 (modes snapshot and currentMu)
 	double meanMolecularWeight = 0.0;       // used if the snapshot has no ElectronAbundance; 0 = neutral gas
+	double hydrogenMassFraction = 0.76;     // X; helium Y = 1 - X (X = 1: pure hydrogen, as in the Iliev et al. 2006 tests)
 
 	// Thermal evolution (photoheating and primordial cooling); the modes above then set the initial temperature
 	bool thermalEvolution = false;

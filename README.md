@@ -41,7 +41,7 @@ To compile and run VoroLite++, follow these steps:
 
 4. Optional:
    - `make meshcheck` builds a tool to check a Voronoi mesh file against its snapshot (see below).
-   - `make test` runs the unit test of the helium solver.
+   - `make test` runs the unit test of the helium solver. `tests/iliev` sets up tests 1-3 of the Iliev et al. (2006) code comparison: a Strömgren sphere, the same with photoheating, and an ionisation front trapped by a dense clump.
 
 ## Usage
 
@@ -111,6 +111,8 @@ Lengths, positions and times are in the code units of the snapshot. Default valu
 - `thermalEvolution`: Set to `true` to evolve the temperature with photoheating and cooling. The temperature mode then only sets the initial temperature. Star-forming cells keep `starFormingTemperature` (`false`).
 - `coolingBaseline`: With thermal evolution, the initial cooling rate of each cell is added as a constant heating term. This stands in for the heating already present in the simulation, so that gas not reached by the source keeps its temperature (`true`).
 - `minimumTemperature`: Temperature floor in K with thermal evolution (10).
+- `hydrogenMassFraction`: Hydrogen mass fraction X; helium is 1 - X (0.76; 1 for pure hydrogen).
+- `lightTravel`: Limit the radiation to distances c t from the source (true; false for an infinite speed of light).
 
 **Files**
 
@@ -149,7 +151,7 @@ For example:
 
 ## Tests
 
-The tests in `tests/stromgren` create a small synthetic snapshot and compare the results with analytic or reference solutions: a Strömgren sphere, an ionisation front limited by the speed of light, helium ionisation equilibrium, cooling of hot gas compared with a high-accuracy integration, and photoheating by a blackbody source. Each takes a few seconds. See `tests/stromgren/README.md` for how to run them. `make test` runs the unit test of the helium solver.
+The tests in `tests/stromgren` create a small synthetic snapshot and compare the results with analytic or reference solutions: a Strömgren sphere, an ionisation front limited by the speed of light, helium ionisation equilibrium, cooling of hot gas compared with a high-accuracy integration, and photoheating by a blackbody source. Each takes a few seconds. See `tests/stromgren/README.md` for how to run them. `make test` runs the unit test of the helium solver. `tests/iliev` sets up tests 1-3 of the Iliev et al. (2006) code comparison: a Strömgren sphere, the same with photoheating, and an ionisation front trapped by a dense clump.
 
 ## Notes
 

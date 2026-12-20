@@ -1,0 +1,18 @@
+# Iliev et al. (2006) test 1: pure hydrogen, n_H = 1e-3 cm^-3, T = 1e4 K fixed, 5e48 photons/s at 13.6 eV, 500 Myr.
+cosmo = false
+hydrogenMassFraction = 1.0
+lightTravel = false
+temperatureMode = constant
+constantTemperature = 1e4
+HIionisationCrossSection = 6.3e-18
+sourceLocation = 0.0, 0.0, 0.0
+maxRadius = 11.5
+lumTotal = 5e48
+timeMax = 0.511352
+nOutputs = 50
+dtime = 0.0005
+Nside = 4
+outputFormat = hdf5
+meshFile = tests/iliev/data1/tess.dat
+snapFile = tests/iliev/data1/snap.hdf5
+outputDirectory = tests/iliev/out1/

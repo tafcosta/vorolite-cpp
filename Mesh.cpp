@@ -14,6 +14,8 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
 	: cosmo(cosmo), maxRadius(maxRadius), sourcePosition(sourcePosition), temperatureSettings(temperatureSettings),
 	  fileMeshIndices(fileMeshIndices), snapshot(snapshot) {
     this->dustField = dustField;
+    xHydrogen = temperatureSettings.hydrogenMassFraction;
+    yHelium   = 1.0 - xHydrogen;
 
     readSnapshot(snapshot);
 
