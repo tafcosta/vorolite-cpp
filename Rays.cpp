@@ -25,6 +25,18 @@ Rays::Rays(const std::vector<FrequencyGroup>& groups, double dustAbsorptionOpaci
 		sigmaHeII_int.push_back(g.sigmaHeII / (4.0 * mesh.protonMass) * perMassToInternal);
 	}
 	dustAbsorptionOpacity_inInternalUnits = dustAbsorptionOpacity * perMassToInternal;
+	for (const auto& g : groups) {
+		// per H nucleus -> per unit gas mass: one H nucleus per (proton mass / hydrogen mass fraction) of gas
+		sigmaDust_int.push_back(g.sigmaDust / (mesh.protonMass / mesh.xHydrogen) * perMassToInternal);
+		meanEnergy_erg.push_back(g.meanEnergy * 1.602176634e-12);
+		groupIonising.push_back((g.Emax == 0.0 || g.Emin >= Spectrum::thresholdHI * (1.0 - 1e-6)) ? 1 : 0);
+	}
+	if (mesh.hasDust) {
+		mesh.nDustGroups = nGroups;
+		mesh.cellDustAbsorbedPowerGroup.assign(static_cast<size_t>(mesh.numCells) * nGroups, 0.0);
+	}
+	if (mesh.hasDust && dustAbsorptionOpacity > 0.0)
+		std::cout << "Note: dust comes from the snapshot's dust-to-gas ratio; dustAbsorptionOpacity is ignored." << std::endl;
 
 	const double eV = 1.602176634e-12;
 	for (const auto& g : groups) {
@@ -433,12 +445,14 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 		const double fHI   = mesh.xHydrogen * (1.0 - xHII);
 		const double fHeI  = mesh.yHelium   * (1.0 - yHe - zHe);
 		const double fHeII = mesh.yHelium   * yHe;
+		const double dustToGas = mesh.hasDust ? mesh.cellDustToGas[c] : 0.0;
 
 		for (int g = 0; g < G; g++) {
 			const double kHI   = sigmaHI_int[g]   * fHI;
 			const double kHeI  = sigmaHeI_int[g]  * fHeI;
 			const double kHeII = sigmaHeII_int[g] * fHeII;
-			const double k     = kHI + kHeI + kHeII + dustAbsorptionOpacity_inInternalUnits;
+			const double kDust = mesh.hasDust ? sigmaDust_int[g] * dustToGas : dustAbsorptionOpacity_inInternalUnits;
+			const double k     = kHI + kHeI + kHeII + kDust;
 
 			const size_t cg = static_cast<size_t>(c) * G + g;
 			cellOpacity[cg]       = k;
@@ -460,6 +474,13 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 		threadIncoming.assign(nThreads, std::vector<double>(numCells, 0.0));
 		threadAbsorbed.assign(nThreads, std::vector<double>(static_cast<size_t>(numCells) * G, 0.0));
 	}
+
+	double dIon = 0.0, dNon = 0.0, dPow = 0.0;
+	double nonIonisingFraction = 0.0;
+	for (int g = 0; g < G; g++)
+		if (!groupIonising[g])
+			nonIonisingFraction += groups[g].photonFraction;
+	sourceNonIonising = luminosity * nonIonisingFraction;
 
 	#pragma omp parallel num_threads(nThreads)
 	{
@@ -490,7 +511,11 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 					break;
 
 				const size_t cg = static_cast<size_t>(e.cell) * G;
-				incoming[e.cell] += NdotTotal;
+				double Nion = 0.0;
+				for (int g = 0; g < G; g++)
+					if (groupIonising[g])
+						Nion += Ndot[g];
+				incoming[e.cell] += Nion;   // ionising photons only, as before non-ionising groups existed
 				NdotTotal = 0.0;
 				for (int g = 0; g < G; g++) {
 					const double Nabs = absorbedFraction(cellOpacity[cg + g] * e.column) * Ndot[g];
@@ -499,16 +524,20 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 					NdotTotal += Ndot[g];
 				}
 			}
-			finalLuminosity[iRay] = (k < end) ? 0.0 : NdotTotal;
+			double NionLeft = 0.0;
+			for (int g = 0; g < G; g++)
+				if (groupIonising[g])
+					NionLeft += Ndot[g];
+			finalLuminosity[iRay] = (k < end) ? 0.0 : NionLeft;
 		}
 
-		#pragma omp for schedule(static)
+		#pragma omp for schedule(static) reduction(+:dIon, dNon, dPow)
 		for (int c = 0; c < numCells; c++) {
 			double inc = 0.0;
 			for (int t = 0; t < nThreads; t++)
 				inc += threadIncoming[t][c];
 
-			double absHI = 0.0, absHeI = 0.0, absHeII = 0.0, heating = 0.0;
+			double absHI = 0.0, absHeI = 0.0, absHeII = 0.0, heating = 0.0, dustPower = 0.0;
 			for (int g = 0; g < G; g++) {
 				const size_t cg = static_cast<size_t>(c) * G + g;
 				double abs = 0.0;
@@ -519,8 +548,15 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 				absHeI  += aHeI;
 				absHeII += aHeII;
 				heating += aHI * excessEnergy_erg[3 * g] + aHeI * excessEnergy_erg[3 * g + 1] + aHeII * excessEnergy_erg[3 * g + 2];
+				const double aDust = std::max(abs - aHI - aHeI - aHeII, 0.0);
+				dustPower += aDust * meanEnergy_erg[g];
+				if (mesh.hasDust)
+					mesh.cellDustAbsorbedPowerGroup[cg] = aDust * meanEnergy_erg[g];
+				(groupIonising[g] ? dIon : dNon) += aDust;
 			}
 			mesh.cellPhotoheatingRate[c] = heating;
+			mesh.cellDustAbsorbedPower[c] = dustPower;
+			dPow += dustPower;
 
 			mesh.cellIncomingPhotonRate[c] = inc;
 			mesh.setPhotonAbsorptionRateHI(c,   absHI);
@@ -528,4 +564,7 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 			mesh.setPhotonAbsorptionRateHeII(c, absHeII);
 		}
 	}
+	dustAbsorbedIonising = dIon;
+	dustAbsorbedNonIonising = dNon;
+	dustAbsorbedPower = dPow;
 }

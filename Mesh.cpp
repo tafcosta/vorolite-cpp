@@ -10,9 +10,10 @@
 #include "MeshFile.h"
 
 Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo,
-           const std::string& initHIIFile, const TemperatureSettings& temperatureSettings)
+           const std::string& initHIIFile, const TemperatureSettings& temperatureSettings, const std::string& dustField)
 	: cosmo(cosmo), maxRadius(maxRadius), sourcePosition(sourcePosition), temperatureSettings(temperatureSettings),
 	  fileMeshIndices(fileMeshIndices), snapshot(snapshot) {
+    this->dustField = dustField;
 
     readSnapshot(snapshot);
 
@@ -35,6 +36,7 @@ Mesh::Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, 
 	cellVisitsByRay.resize(numCells, 0);
     cellIncomingPhotonRate.resize(numCells, 0.0);
     cellPhotoheatingRate.resize(numCells, 0.0);
+    cellDustAbsorbedPower.resize(numCells, 0.0);
 
     cellPhotonAbsorptionRateHI.resize(numCells, 0.0);
     cellPhotonAbsorptionRateHeI.resize(numCells, 0.0);
@@ -286,6 +288,7 @@ void Mesh::getNumCellsInRegion(){
     std::vector<double> filteredMasses;
     std::vector<double> filteredStarFormationRate;
     std::vector<double> filteredElectronAbundance;
+    std::vector<double> filteredDustToGas;
     std::vector<int64_t> filteredIDs;
     std::vector<int> filteredCellIndices;
 
@@ -307,6 +310,8 @@ void Mesh::getNumCellsInRegion(){
             filteredStarFormationRate.push_back(cellStarFormationRate[iCell]);
             if (hasElectronAbundance)
                 filteredElectronAbundance.push_back(cellElectronAbundance[iCell]);
+            if (hasDust)
+                filteredDustToGas.push_back(cellDustToGas[iCell]);
             filteredIDs.push_back(cellIDs[iCell]);
             filteredCellIndices.push_back(cellIndices[iCell]);
 		}
@@ -321,6 +326,7 @@ void Mesh::getNumCellsInRegion(){
     cellMass = std::move(filteredMasses);
     cellStarFormationRate = std::move(filteredStarFormationRate);
     cellElectronAbundance = std::move(filteredElectronAbundance);
+    cellDustToGas = std::move(filteredDustToGas);
 
     numCells = cellDensity.size();
 
@@ -358,6 +364,7 @@ void Mesh::readSnapshot(const std::string& snapshotFile) {
         appendVelocities(file);
         appendStarFormationRate(file);
         appendElectronAbundance(file);
+        appendDustToGas(file);
 
         numCells = cellDensity.size();
         cellIndices.resize(numCells);
@@ -583,6 +590,25 @@ void Mesh::appendElectronAbundance(H5::H5File& file) {
     dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
     cellElectronAbundance.insert(cellElectronAbundance.end(), buffer.begin(), buffer.end());
     hasElectronAbundance = true;
+}
+
+// Optional: dust-to-gas mass ratio per cell from the field named by dustField (e.g. DGR).
+void Mesh::appendDustToGas(H5::H5File& file) {
+    if (dustField.empty())
+        return;
+    const std::string path = "/PartType0/" + dustField;
+    if (H5Lexists(file.getId(), path.c_str(), H5P_DEFAULT) <= 0)
+        throw std::runtime_error("dustField '" + dustField + "' is not in the snapshot (looked for " + path + ")");
+    H5::DataSet dataset = file.openDataSet(path);
+    hsize_t numElements;
+    dataset.getSpace().getSimpleExtentDims(&numElements);
+    std::vector<double> buffer(numElements);
+    dataset.read(buffer.data(), H5::PredType::NATIVE_DOUBLE);
+    for (double& d : buffer)
+        d = std::max(d, 0.0);
+    cellDustToGas.insert(cellDustToGas.end(), buffer.begin(), buffer.end());
+    hasDust = true;
+    std::cout << "Dust-to-gas ratio from " << path << std::endl;
 }
 
 void Mesh::appendStarFormationRate(H5::H5File& file) {

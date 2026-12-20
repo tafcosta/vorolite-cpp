@@ -64,6 +64,10 @@ public:
 
 	static constexpr double speedOfLight = 2.99792458e10;  // cm/s
 
+	// Totals from the last transfer pass (photons/s and erg/s)
+	double dustAbsorbedIonising = 0.0, dustAbsorbedNonIonising = 0.0, dustAbsorbedPower = 0.0;
+	double sourceNonIonising = 0.0;   // non-ionising photon rate emitted at the last pass
+
 	void calculateRays();
 	void doRadiativeTransfer(double time, double dtime, bool useAverageXH);
 	void outputResults(const std::string& ofileName);
@@ -80,6 +84,9 @@ protected:
 	std::vector<double> cellOpacity;     // optical depth per unit column: [cell * nGroups + group]
 	std::vector<double> cellShare;       // share of absorptions taken by HI, HeI, HeII: [(cell * nGroups + group) * 3 + absorber]
 	std::vector<double> excessEnergy_erg;   // heating per absorption: [group * 3 + absorber], erg
+	std::vector<double> sigmaDust_int;      // dust opacity per unit gas mass per unit dust-to-gas ratio, internal units
+	std::vector<double> meanEnergy_erg;     // mean photon energy per group, erg
+	std::vector<char>   groupIonising;      // 1 if the group is above 13.6 eV
 
 	int startCell;
 	std::vector<int> rayTargetCell;

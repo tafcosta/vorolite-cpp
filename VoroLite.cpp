@@ -28,10 +28,13 @@ struct RunParameters {
 	double firstOutputTime    = 0.0;        // first output time for log spacing (0: timeMax / 1000)
 
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
+	std::string dustField;   // snapshot field with the dust-to-gas mass ratio (e.g. DGR); empty = no dust from snapshot
 
 	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
 	TemperatureSettings temperature;
 };
+
+static std::vector<FrequencyGroup> groupsForOutput;   // frequency groups, for the dust output's attributes
 
 RunParameters parseRayParamFile(const std::string& fileName);
 void writeIonisationState(const std::string& fileName, Mesh& mesh, double time);
@@ -93,13 +96,15 @@ int main(int argc, char* argv[]) {
 			std::cout << "Warning: thermalEvolution with a grey group but greyExcessEnergy = 0: there is no photoheating, "
 			             "only cooling. Set greyExcessEnergy (eV per absorption) or use frequencyGroups." << std::endl;
 		Spectrum::printGroups(groups);
+		groupsForOutput = groups;
 		if (!par.spectrum.groupEdges.empty() && (par.HIionisationCrossSection > 0.0 || par.HeIionisationCrossSection > 0.0
 		                                         || par.HeIIionisationCrossSection > 0.0))
 			std::cout << "Note: frequencyGroups is set, so the *ionisationCrossSection parameters are ignored "
 			             "(cross-sections come from the spectrum)." << std::endl;
 
 		tMesh.begin();
-		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile, par.temperature);
+		Mesh mesh(par.meshFile, par.snapFile, par.maxRadius, par.sourcePosition, par.cosmo, par.initHIIFile, par.temperature,
+		          par.dustField);
 
 		// Mesh converts maxRadius and the source position to physical internal units
 		std::unique_ptr<Source> source;
@@ -216,7 +221,7 @@ std::vector<double> makeOutputTimes(const RunParameters& par) {
 
 // HDF5 output, compressed. Datasets (one value per cell, in the order of Index):
 //   Index (snapshot index of the cell), HI, HeII, HeIII (fractions, single precision; HI rather than HII so that
-//   small neutral fractions keep their precision), IncomingPhotonRate [1/s] (double), Temperature [K] (single);
+//   small neutral fractions keep their precision), IncomingPhotonRate [1/s] (double), Temperature [K] (single), DustAbsorbedPower [erg/s] (double, when dustField is set);
 //   Coordinates (code units) in the first output only. Attribute Time (code units) on the file.
 void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double time, bool withCoordinates) {
 	const hsize_t n = static_cast<hsize_t>(mesh.numCells);
@@ -259,6 +264,37 @@ void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double ti
 		write1("HeIII", HeIII.data(), H5::PredType::NATIVE_FLOAT);
 		write1("IncomingPhotonRate", rate.data(), H5::PredType::NATIVE_DOUBLE);
 		write1("Temperature", T.data(), H5::PredType::NATIVE_FLOAT);
+		if (mesh.hasDust) {
+			std::vector<double> dust(n);
+			for (hsize_t i = 0; i < n; i++)
+				dust[i] = mesh.cellDustAbsorbedPower[i];
+			write1("DustAbsorbedPower", dust.data(), H5::PredType::NATIVE_DOUBLE);
+			// per group, with the group edges and the dust cross-section VoroLite used, so the radiation field
+			// in each group can be recovered in post-processing
+			const int G = mesh.nDustGroups;
+			if (G > 0) {
+				std::vector<float> pg(n * G);
+				for (hsize_t i = 0; i < n * G; i++)
+					pg[i] = static_cast<float>(mesh.cellDustAbsorbedPowerGroup[i]);
+				const hsize_t dims[2] = { n, static_cast<hsize_t>(G) };
+				H5::DataSpace space(2, dims);
+				H5::DataSet ds = file.createDataSet("DustAbsorbedPowerGroup", H5::PredType::NATIVE_FLOAT, space, props(2, dims));
+				ds.write(pg.data(), H5::PredType::NATIVE_FLOAT);
+				std::vector<double> lo(G), hi(G), Em(G), sd(G);
+				for (int g = 0; g < G; g++) {
+					lo[g] = groupsForOutput[g].Emin; hi[g] = groupsForOutput[g].Emax;
+					Em[g] = groupsForOutput[g].meanEnergy;
+					sd[g] = groupsForOutput[g].sigmaDust * Spectrum::referenceDustToGas;
+				}
+				auto attr = [&](const char* name, const std::vector<double>& v) {
+					const hsize_t d = v.size();
+					H5::Attribute at = ds.createAttribute(name, H5::PredType::NATIVE_DOUBLE, H5::DataSpace(1, &d));
+					at.write(H5::PredType::NATIVE_DOUBLE, v.data());
+				};
+				attr("GroupEmin_eV", lo); attr("GroupEmax_eV", hi); attr("GroupMeanEnergy_eV", Em);
+				attr("DustSigmaPerH_at_DGR0.01", sd);
+			}
+		}
 
 		if (withCoordinates) {
 			std::vector<double> xyz(3 * n);
@@ -317,8 +353,12 @@ void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, d
 	          << "  photons/s: source " << luminosity << ", absorbed HI " << absHI << ", HeI " << absHeI
 	          << ", HeII " << absHeII << ", escaped at maxRadius " << escaped << ", left on stopped rays " << stopped
 	          << ", rest (dust, in transit, empty pixels) " << luminosity - absHI - absHeI - absHeII - escaped - stopped << "\n"
-	          << "  recombinations/s: HII " << rec.HII << ", HeII " << rec.HeII << ", HeIII " << rec.HeIII
-	          << std::defaultfloat << std::endl;
+	          << "  recombinations/s: HII " << rec.HII << ", HeII " << rec.HeII << ", HeIII " << rec.HeIII << "\n";
+	if (mesh.hasDust)
+		std::cout << "  dust: absorbs ionising " << rays.dustAbsorbedIonising << " photons/s; non-ionising source "
+		          << rays.sourceNonIonising << ", absorbed by dust " << rays.dustAbsorbedNonIonising
+		          << " photons/s; power absorbed by dust " << rays.dustAbsorbedPower << " erg/s\n";
+	std::cout << std::defaultfloat << std::flush;
 }
 
 static bool parseBool(const std::string& key, const std::string& value) {
@@ -399,6 +439,9 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "frequencyGroups")      par.spectrum.groupEdges = parseList(value);
 		else if (key == "spectrum")             par.spectrum.type = value;
 		else if (key == "spectralIndex")        par.spectrum.spectralIndex = std::stod(value);
+		else if (key == "opticalSpectralIndex") par.spectrum.opticalSpectralIndex = std::stod(value);
+		else if (key == "breakEnergy")          par.spectrum.breakEnergy = std::stod(value);
+		else if (key == "dustField")            par.dustField = value;
 		else if (key == "blackbodyTemperature") par.spectrum.blackbodyTemperature = std::stod(value);
 		else if (key == "spectrumFile")         par.spectrum.spectrumFile = value;
 		else if (key == "temperatureMode")        par.temperature.mode = value;

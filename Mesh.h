@@ -35,7 +35,8 @@ struct TemperatureSettings {
 class Mesh {
 public:
 	Mesh(std::string fileMeshIndices, std::string snapshot, double maxRadius, std::vector<double> sourcePosition, bool cosmo,
-	     const std::string& initHIIFile, const TemperatureSettings& temperatureSettings = TemperatureSettings());
+	     const std::string& initHIIFile, const TemperatureSettings& temperatureSettings = TemperatureSettings(),
+	     const std::string& dustField = "");
 	virtual ~Mesh();
 
 	const double boltzmannConstant = 1.380649e-16;
@@ -65,6 +66,12 @@ public:
 	std::vector<double> cellStarFormationRate;
 	std::vector<double> cellElectronAbundance;   // n_e / n_H from the snapshot, if present
 	bool hasElectronAbundance = false;
+	std::string dustField;                       // snapshot field holding the dust-to-gas mass ratio ("" = none)
+	bool hasDust = false;
+	std::vector<double> cellDustToGas;           // dust-to-gas mass ratio per cell, if dustField is set
+	std::vector<double> cellDustAbsorbedPower;   // erg/s absorbed by dust in the last RT pass
+	std::vector<double> cellDustAbsorbedPowerGroup;   // the same per frequency group: [cell * nGroups + group]
+	int nDustGroups = 0;
 
 	TemperatureSettings temperatureSettings;
     std::vector<std::array<float, 3>> cellVelocities;
@@ -153,6 +160,7 @@ private:
     void appendVelocities(H5::H5File& file);
 	void appendStarFormationRate(H5::H5File& file);
 	void appendElectronAbundance(H5::H5File& file);
+	void appendDustToGas(H5::H5File& file);
 	void setTemperatures();
     void readHeader(H5::H5File& file);
 
