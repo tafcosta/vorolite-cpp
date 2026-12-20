@@ -72,9 +72,7 @@ Rays::Rays(const std::vector<FrequencyGroup>& groups, double dustAbsorptionOpaci
 	carriedDistance   = std::vector<double>(nRays, 0.0);
 	finalLuminosity   = std::vector<double>(nRays, 0.0);
 
-	visitedCellColumn   = std::vector<std::vector<double>>(nRays);
-	visitedCellDistance = std::vector<std::vector<double>>(nRays);
-	visitedCells        = std::vector<std::vector<int>>(nRays);
+	rayPath = std::vector<std::vector<PathEntry>>(nRays);
 }
 
 void Rays::setNumRays(){
@@ -182,9 +180,8 @@ int Rays::travelToNextCell(int iCell, int iRay, bool verbose){
 		distanceToExit = std::max(0.0, maxRadius - distanceTravelled[iRay]);
 	}
 
-	visitedCells[iRay].push_back(iCell);
-	visitedCellColumn[iRay].push_back(std::max(0.0, segmentEnd - segmentStart) * mesh.getDensity(iCell));
-	visitedCellDistance[iRay].push_back(segmentEnd);
+	rayPath[iRay].push_back({ std::max(0.0, segmentEnd - segmentStart) * mesh.getDensity(iCell),
+	                          static_cast<float>(segmentEnd), iCell });
 	#pragma omp atomic
 	mesh.cellVisitsByRay[iCell] += 1;
 
@@ -337,8 +334,8 @@ void Rays::outputResults(const std::string& ofileName) {
 	const double toCgs = mesh.unitMass / (mesh.unitLength * mesh.unitLength) / mesh.protonMass;
 	std::vector<double> columnHI(nRays, 0.0);
 	for (int i = 0; i < nRays; ++i)
-		for (int64_t k = pathOffset[i]; k < pathOffset[i + 1]; ++k)
-			columnHI[i] += path[k].column * mesh.xHydrogen * (1.0 - mesh.getHIIFraction(path[k].cell)) * toCgs;
+		for (const PathEntry& e : rayPath[i])
+			columnHI[i] += e.column * mesh.xHydrogen * (1.0 - mesh.getHIIFraction(e.cell)) * toCgs;
 
 	outputFile << std::left
 	           << std::setw(8)  << "Ray"
@@ -372,6 +369,7 @@ void Rays::calculateRays(){
 		int iCell = startCell;
 		while (insideDomain[iRay])
 			iCell = travelToNextCell(iCell, iRay, false);
+		rayPath[iRay].shrink_to_fit();   // drop the growth slack (up to 2x) now the ray is complete
 	}
 
 	int64_t nFlag[4] = {0, 0, 0, 0};
@@ -390,30 +388,17 @@ void Rays::calculateRays(){
 }
 
 void Rays::flattenPaths(){
-	pathOffset.assign(nRays + 1, 0);
-	for (int iRay = 0; iRay < nRays; iRay++)
-		pathOffset[iRay + 1] = pathOffset[iRay] + static_cast<int64_t>(visitedCells[iRay].size());
-	const int64_t nEntries = pathOffset[nRays];
-
-	path.resize(nEntries);
-	#pragma omp parallel for schedule(static)
-	for (int iRay = 0; iRay < nRays; iRay++)
-		for (size_t i = 0; i < visitedCells[iRay].size(); i++)
-			path[pathOffset[iRay] + i] = { visitedCellColumn[iRay][i],
-			                               static_cast<float>(visitedCellDistance[iRay][i]),
-			                               visitedCells[iRay][i] };
-
-	// Free the per-ray lists
-	std::vector<std::vector<int>>().swap(visitedCells);
-	std::vector<std::vector<double>>().swap(visitedCellColumn);
-	std::vector<std::vector<double>>().swap(visitedCellDistance);
+	int64_t nEntries = 0;
+	for (const auto& rp : rayPath)
+		nEntries += static_cast<int64_t>(rp.size());
 
 	cellOpacity.assign(static_cast<size_t>(mesh.numCells) * nGroups, 0.0);
 	cellShare.assign(static_cast<size_t>(mesh.numCells) * nGroups * 3, 0.0);
 
 	const double mb = nEntries * sizeof(PathEntry) / 1048576.0;
 	std::cout << "Ray paths: " << nEntries << " cell crossings (" << std::fixed << std::setprecision(1)
-	          << static_cast<double>(nEntries) / std::max(nRays, 1) << " per ray, " << mb << " MB)" << std::endl;
+	          << static_cast<double>(nEntries) / std::max(nRays, 1) << " per ray, " << mb << " MB)" << std::defaultfloat
+	          << std::endl;
 }
 
 // 1 - exp(-tau): a short series for small tau (relative error < tau^4/120 < 1e-14), and 1 - exp(-tau)
@@ -494,41 +479,43 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 		std::fill(absorbed.begin(), absorbed.end(), 0.0);
 
 		double Ndot[maxGroups];
+		double ionMask[maxGroups];
+		for (int g = 0; g < G; g++)
+			ionMask[g] = groupIonising[g] ? 1.0 : 0.0;
 
 		#pragma omp for schedule(static)
 		for (int iRay = 0; iRay < nRays; iRay++) {
 			double NdotTotal = luminosity * rayWeight[iRay];
 			const double NdotNegligible = negligibleFraction * NdotTotal;
-			for (int g = 0; g < G; g++)
+			double Nion = 0.0;   // ionising part of the photon rate
+			for (int g = 0; g < G; g++) {
 				Ndot[g] = NdotTotal * groups[g].photonFraction;
+				Nion += ionMask[g] * Ndot[g];
+			}
 
-			const int64_t end = pathOffset[iRay + 1];
-			int64_t k = pathOffset[iRay];
+			const std::vector<PathEntry>& rp = rayPath[iRay];
+			const size_t end = rp.size();
+			size_t k = 0;
 
 			for (; k < end; k++) {
-				const PathEntry& e = path[k];
+				const PathEntry& e = rp[k];
 				if (NdotTotal <= NdotNegligible || e.distance > lightTravelDistance)
 					break;
 
 				const size_t cg = static_cast<size_t>(e.cell) * G;
-				double Nion = 0.0;
-				for (int g = 0; g < G; g++)
-					if (groupIonising[g])
-						Nion += Ndot[g];
 				incoming[e.cell] += Nion;   // ionising photons only, as before non-ionising groups existed
 				NdotTotal = 0.0;
+				double NionNext = 0.0;
 				for (int g = 0; g < G; g++) {
 					const double Nabs = absorbedFraction(cellOpacity[cg + g] * e.column) * Ndot[g];
 					absorbed[cg + g] += Nabs;
 					Ndot[g] -= Nabs;
 					NdotTotal += Ndot[g];
+					NionNext  += ionMask[g] * Ndot[g];
 				}
+				Nion = NionNext;
 			}
-			double NionLeft = 0.0;
-			for (int g = 0; g < G; g++)
-				if (groupIonising[g])
-					NionLeft += Ndot[g];
-			finalLuminosity[iRay] = (k < end) ? 0.0 : NionLeft;
+			finalLuminosity[iRay] = (k < end) ? 0.0 : Nion;
 		}
 
 		#pragma omp for schedule(static) reduction(+:dIon, dNon, dPow)

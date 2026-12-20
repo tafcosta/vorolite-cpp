@@ -45,15 +45,15 @@ public:
 	std::vector<double> distanceTravelled;
 	std::vector<double> finalLuminosity;
 
-	// Ray paths, stored flat: the entries of ray i are path[pathOffset[i] .. pathOffset[i+1]).
-	// One entry per cell crossed by a ray, in order of increasing distance from the source.
+	// Ray paths: rayPath[i] holds one entry per cell crossed by ray i, in order of increasing distance from
+	// the source. Written directly while tracing and trimmed to size when each ray is done, so the paths
+	// take 16 bytes per crossing with no extra copy (a flat copy doubled the memory while it was made).
 	struct PathEntry {
 		double column;     // path length * density inside the cell (internal units)
 		float  distance;   // distance from the source to where the ray leaves the cell (internal units)
 		int    cell;       // cell index
 	};
-	std::vector<int64_t>   pathOffset;
-	std::vector<PathEntry> path;
+	std::vector<std::vector<PathEntry>> rayPath;
 
 	std::vector<char> insideDomain;      // char, not bool: written concurrently by threads
 	// Bit flags per ray: what went wrong geometrically while it was walked through the mesh.
@@ -73,10 +73,6 @@ public:
 	void outputResults(const std::string& ofileName);
 
 protected:
-	// Per-ray path lists, only used while the rays are being traced; flattened into path* afterwards.
-	std::vector<std::vector<int>>    visitedCells;
-	std::vector<std::vector<double>> visitedCellColumn;
-	std::vector<std::vector<double>> visitedCellDistance;
 
 	// Work arrays for each transfer sweep
 	std::vector<std::vector<double>> threadIncoming;   // per-thread sums over rays: [cell] (all groups)
