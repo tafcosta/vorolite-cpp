@@ -91,3 +91,8 @@ __pycache__/
 tests/iliev/data*/
 tests/iliev/out*/
 tests/iliev/*.png
+
+# Private analysis scripts
+analysis/extract_cells.py
+analysis/luminosity_scaling.py
+analysis/outflow_energetics.py
