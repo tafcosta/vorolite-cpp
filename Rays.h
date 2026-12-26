@@ -33,6 +33,7 @@ public:
 
 	double maxRadius;
 	bool lightTravel = true;           // false: infinite speed of light (as in the Iliev et al. 2006 tests)
+	bool photonsInFlight = false;      // true: follow the photons along each ray (see sweepInFlight)
 	int64_t Nside;
 	int nRays;
 
@@ -69,8 +70,13 @@ public:
 	double dustAbsorbedIonising = 0.0, dustAbsorbedNonIonising = 0.0, dustAbsorbedPower = 0.0;
 	double sourceNonIonising = 0.0;   // non-ionising photon rate emitted at the last pass
 
+	// Photon numbers since the start, all groups together (photonsInFlight only)
+	double photonsEmitted = 0.0, photonsAbsorbed = 0.0, photonsLeft = 0.0;   // left: reached the end of their ray
+	double photonsNowInFlight() const;
+
 	void calculateRays();
 	void doRadiativeTransfer(double time, double dtime, bool useAverageXH);
+	void limitToCones(double halfAngle, const std::vector<double>& axis);   // before calculateRays
 	void outputResults(const std::string& ofileName);
 
 protected:
@@ -84,6 +90,15 @@ protected:
 	std::vector<double> sigmaDust_int;      // dust opacity per unit gas mass per unit dust-to-gas ratio, internal units
 	std::vector<double> meanEnergy_erg;     // mean photon energy per group, erg
 	std::vector<char>   groupIonising;      // 1 if the group is above 13.6 eV
+
+	// Photons in flight. Packet s of a ray holds the photons emitted in step s; its fraction still unabsorbed is kept
+	// per group in a ring buffer of packetSlots[iRay] packets, and the luminosity at emission in emittedLuminosity.
+	std::vector<std::vector<float>> packets;      // per ray: [slot * nGroups + group]
+	std::vector<double> emittedLuminosity;        // per step
+	double packetStep = 0.0;                      // c dt, internal length units (set at the first step)
+	void setUpPackets(double dtime);
+	void sweepInFlight(int iRay, bool commit, std::vector<double>& incoming, std::vector<double>& absorbed,
+	                   double& absorbedSum, double& leftSum);
 
 	int startCell;
 	std::vector<int> rayTargetCell;

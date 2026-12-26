@@ -363,6 +363,30 @@ void Rays::outputResults(const std::string& ofileName) {
 	std::cout << "Ray properties have been written to '" << ofileName << "'" << std::endl;
 }
 
+// Let the source shine only into two opposite cones about an axis. Inside them it is as bright as an isotropic source
+// of the same luminosity; rays outside carry no light and are not traced, which saves their time and memory.
+void Rays::limitToCones(double halfAngle, const std::vector<double>& axis){
+	const double norm = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+	if (halfAngle <= 0.0 || halfAngle > 90.0 || norm <= 0.0)
+		throw std::runtime_error("coneHalfAngle must be between 0 and 90 degrees, and coneAxis not zero");
+	const double cosLimit = std::cos(halfAngle * std::acos(-1.0) / 180.0);
+	int nLit = 0;
+	double fraction = 0.0;
+	for (int i = 0; i < nRays; ++i) {
+		const auto& d = rayDirection[i];
+		const double mu = std::abs(d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / norm;
+		if (mu < cosLimit) {
+			insideDomain[i] = false;
+			rayWeight[i] = 0.0;
+		} else if (insideDomain[i]) {
+			++nLit;
+			fraction += rayWeight[i];
+		}
+	}
+	std::cout << "Light cones: half-angle " << halfAngle << " degrees, " << nLit << " of " << nRays << " rays, "
+	          << fraction << " of the isotropic luminosity" << std::endl;
+}
+
 void Rays::calculateRays(){
 	// Rays are independent; the only shared write is cellVisitsByRay (atomic).
 	#pragma omp parallel for schedule(dynamic, 64)
@@ -418,6 +442,147 @@ static inline double absorbedFraction(double tau) {
 // Rays are split statically between threads, so results are reproducible for a given thread count
 // (and differ only at round-off level between thread counts).
 // Luminosity and the light-travel condition are evaluated at the middle of the step.
+//
+// By default the photon rates along a ray are those of a ray in equilibrium with the current source and the current
+// gas, cut off at c t. With photonsInFlight, pass 2 follows the photons themselves instead (sweepInFlight).
+
+// Packets for the photons in flight: as many per ray as fit between the source and the end of the ray.
+void Rays::setUpPackets(double dtime){
+	packetStep = speedOfLight * dtime / mesh.unitVelocity;
+	packets.resize(nRays);
+	size_t total = 0;
+	for (int i = 0; i < nRays; i++) {
+		const double length = rayPath[i].empty() ? 0.0 : rayPath[i].back().distance;
+		total += (static_cast<size_t>(length / packetStep + 0.5) + 2) * nGroups;
+	}
+	std::cout << "Photons in flight: light moves " << packetStep << " (internal length units) per step; packets take "
+	          << std::fixed << std::setprecision(1) << total * sizeof(float) / 1048576.0 << " MB" << std::defaultfloat << std::endl;
+	#pragma omp parallel for schedule(static)
+	for (int i = 0; i < nRays; i++) {
+		const double length = rayPath[i].empty() ? 0.0 : rayPath[i].back().distance;
+		packets[i].assign((static_cast<size_t>(length / packetStep + 0.5) + 2) * nGroups, 0.0f);
+	}
+}
+
+// One step of a ray with photons in flight. The photons emitted in step s leave at its middle, so in step n they
+// cover the stretch [(n-s-1/2), (n-s+1/2)] c dt from the source ([0, 1/2] c dt in the step they are emitted). These
+// stretches tile the ray, so walking along it once moves every packet by c dt through the gas in its way.
+// A packet's photons are either absorbed, kept, or counted in finalLuminosity when they reach the end of the ray.
+// Only the corrector pass (commit) moves the packets; the predictor leaves them where they were.
+void Rays::sweepInFlight(int iRay, bool commit, std::vector<double>& incoming, std::vector<double>& absorbed,
+                         double& absorbedSum, double& leftSum){
+	const int G = nGroups;
+	const std::vector<PathEntry>& rp = rayPath[iRay];
+	std::vector<float>& store = packets[iRay];
+	const int64_t nSlots = static_cast<int64_t>(store.size()) / G;
+	const int64_t step = static_cast<int64_t>(emittedLuminosity.size()) - 1;   // the current step
+
+	finalLuminosity[iRay] = 0.0;
+	if (rp.empty())
+		return;
+
+	double Ndot[maxGroups], scale[maxGroups];
+	int64_t age = -1;            // age of the packet being followed, in steps
+	float* slot = nullptr;
+	bool alive = false;          // the packet has photons left
+	double packetEnd = 0.0;      // where the packet's stretch ends
+
+	auto save = [&]() {
+		if (commit && alive)
+			for (int g = 0; g < G; g++)
+				slot[g] = static_cast<float>(Ndot[g] / scale[g]);
+	};
+	auto next = [&]() {
+		save();
+		++age;
+		packetEnd = (age + 0.5) * packetStep;
+		alive = false;
+		if (age > step)
+			return;
+		slot = &store[((step - age) % nSlots) * G];
+		const double L = emittedLuminosity[step - age] * rayWeight[iRay];
+		if (age == 0 && commit)
+			std::fill(slot, slot + G, 1.0f);
+		if (L <= 0.0)
+			return;
+		double total = 0.0;
+		for (int g = 0; g < G; g++) {
+			const double f = (age == 0) ? 1.0 : slot[g];
+			scale[g] = L * groups[g].photonFraction;
+			Ndot[g]  = scale[g] * f;
+			total   += Ndot[g];
+			if (scale[g] <= 0.0)
+				scale[g] = 1.0;
+		}
+		alive = total > 0.0;
+	};
+
+	next();
+	double position = 0.0;
+	for (size_t k = 0; k < rp.size() && age <= step; k++) {
+		const PathEntry& e = rp[k];
+		const double cellStart = position, cellEnd = std::max(static_cast<double>(e.distance), position);
+		const double columnPerLength = (cellEnd > cellStart) ? e.column / (cellEnd - cellStart) : 0.0;
+		const size_t cg = static_cast<size_t>(e.cell) * G;
+
+		if (alive)   // the photons that cross the face into this cell during the step
+			for (int g = 0; g < G; g++)
+				if (groupIonising[g])
+					incoming[e.cell] += Ndot[g];
+
+		while (age <= step) {
+			const double end = std::min(cellEnd, packetEnd);
+			if (alive && end > position) {
+				const double column = columnPerLength * (end - position);
+				for (int g = 0; g < G; g++) {
+					const double Nabs = absorbedFraction(cellOpacity[cg + g] * column) * Ndot[g];
+					absorbed[cg + g] += Nabs;
+					absorbedSum += Nabs;
+					Ndot[g] -= Nabs;
+					if (Ndot[g] < negligibleFraction * scale[g]) {   // far below round-off; avoids denormal numbers
+						absorbed[cg + g] += Ndot[g];
+						absorbedSum += Ndot[g];
+						Ndot[g] = 0.0;
+					}
+				}
+			}
+			position = end;
+			if (packetEnd > cellEnd)
+				break;
+			next();
+		}
+		position = cellEnd;
+	}
+
+	// The packet that crosses the end of the ray in this step leaves
+	if (age <= step) {
+		if (alive)
+			for (int g = 0; g < G; g++) {
+				leftSum += Ndot[g];
+				if (groupIonising[g])
+					finalLuminosity[iRay] += Ndot[g];
+				Ndot[g] = 0.0;
+			}
+		save();
+	}
+}
+
+// Photons (all groups) emitted but not yet absorbed or gone, summed from the packets
+double Rays::photonsNowInFlight() const {
+	const int64_t nSteps = static_cast<int64_t>(emittedLuminosity.size());
+	double sum = 0.0;
+	#pragma omp parallel for reduction(+:sum) schedule(static)
+	for (int i = 0; i < static_cast<int>(packets.size()); i++) {
+		const int64_t nSlots = static_cast<int64_t>(packets[i].size()) / nGroups;
+		if (rayPath[i].empty())
+			continue;
+		for (int64_t s = std::max<int64_t>(0, nSteps - nSlots); s < nSteps; s++)
+			for (int g = 0; g < nGroups; g++)
+				sum += emittedLuminosity[s] * rayWeight[i] * groups[g].photonFraction * packets[i][(s % nSlots) * nGroups + g];
+	}
+	return sum * packetStep * mesh.unitVelocity / speedOfLight * mesh.unitLength / mesh.unitVelocity;
+}
+
 void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 	const int numCells = mesh.numCells;
 	const int G = nGroups;
@@ -453,6 +618,13 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 	const double lightTravelDistance = lightTravel ? speedOfLight * tMid / mesh.unitVelocity   // internal length units
 	                                               : std::numeric_limits<double>::infinity();
 
+	if (photonsInFlight) {
+		if (packets.empty())
+			setUpPackets(dtime);
+		if (!useAverageXH)   // predictor: a new step starts, with a new packet on every ray
+			emittedLuminosity.push_back(luminosity);
+	}
+
 	int nThreads = 1;
 #ifdef _OPENMP
 	nThreads = omp_get_max_threads();
@@ -463,6 +635,7 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 	}
 
 	double dIon = 0.0, dNon = 0.0, dPow = 0.0;
+	double absorbedSum = 0.0, leftSum = 0.0;
 	double nonIonisingFraction = 0.0;
 	for (int g = 0; g < G; g++)
 		if (!groupIonising[g])
@@ -485,8 +658,12 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 		for (int g = 0; g < G; g++)
 			ionMask[g] = groupIonising[g] ? 1.0 : 0.0;
 
-		#pragma omp for schedule(static)
+		#pragma omp for schedule(static) reduction(+:absorbedSum, leftSum)
 		for (int iRay = 0; iRay < nRays; iRay++) {
+			if (photonsInFlight) {
+				sweepInFlight(iRay, useAverageXH, incoming, absorbed, absorbedSum, leftSum);
+				continue;
+			}
 			double NdotTotal = luminosity * rayWeight[iRay];
 			const double NdotNegligible = negligibleFraction * NdotTotal;
 			double Nion = 0.0;   // ionising part of the photon rate
@@ -552,6 +729,18 @@ void Rays::doRadiativeTransfer(double time, double dtime, bool useAverageXH){
 			mesh.setPhotonAbsorptionRateHeI(c,  absHeI);
 			mesh.setPhotonAbsorptionRateHeII(c, absHeII);
 		}
+	}
+	if (photonsInFlight && useAverageXH) {
+		const double dt = dtime * mesh.unitLength / mesh.unitVelocity;   // s
+		double weights = 0.0, fractions = 0.0;
+		for (int i = 0; i < nRays; i++)
+			if (!rayPath[i].empty())
+				weights += rayWeight[i];
+		for (const auto& g : groups)
+			fractions += g.photonFraction;
+		photonsEmitted  += luminosity * weights * fractions * dt;
+		photonsAbsorbed += absorbedSum * dt;
+		photonsLeft     += leftSum * dt;
 	}
 	dustAbsorbedIonising = dIon;
 	dustAbsorbedNonIonising = dNon;

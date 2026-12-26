@@ -29,6 +29,9 @@ struct RunParameters {
 
 	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
 	bool lightTravel = true;   // false: infinite speed of light
+	bool photonsInFlight = false;   // true: follow the photons along the rays
+	double coneHalfAngle = 90.0;    // degrees; 90: the source shines in all directions
+	std::vector<double> coneAxis = {0.0, 0.0, 1.0};
 	std::string dustField;   // snapshot field with the dust-to-gas mass ratio (e.g. DGR); empty = no dust from snapshot
 
 	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
@@ -118,6 +121,11 @@ int main(int argc, char* argv[]) {
 
 		Rays rays(groups, par.dustAbsorptionOpacity, mesh.maxRadius, par.Nside, mesh, *source);
 		rays.lightTravel = par.lightTravel;
+		if (par.photonsInFlight && !par.lightTravel)
+			throw std::runtime_error("photonsInFlight needs lightTravel = true");
+		rays.photonsInFlight = par.photonsInFlight;
+		if (par.coneHalfAngle != 90.0)
+			rays.limitToCones(par.coneHalfAngle, par.coneAxis);
 		Photochemistry photochemistry(mesh);
 		photochemistry.initialiseIonisation();
 		photochemistry.initialiseThermal();
@@ -275,13 +283,13 @@ void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double ti
 			// in each group can be recovered in post-processing
 			const int G = mesh.nDustGroups;
 			if (G > 0) {
-				std::vector<float> pg(n * G);
+				std::vector<double> pg(n * G);   // erg/s per cell: can exceed the single-precision limit of 3e38
 				for (hsize_t i = 0; i < n * G; i++)
-					pg[i] = static_cast<float>(mesh.cellDustAbsorbedPowerGroup[i]);
+					pg[i] = mesh.cellDustAbsorbedPowerGroup[i];
 				const hsize_t dims[2] = { n, static_cast<hsize_t>(G) };
 				H5::DataSpace space(2, dims);
-				H5::DataSet ds = file.createDataSet("DustAbsorbedPowerGroup", H5::PredType::NATIVE_FLOAT, space, props(2, dims));
-				ds.write(pg.data(), H5::PredType::NATIVE_FLOAT);
+				H5::DataSet ds = file.createDataSet("DustAbsorbedPowerGroup", H5::PredType::NATIVE_DOUBLE, space, props(2, dims));
+				ds.write(pg.data(), H5::PredType::NATIVE_DOUBLE);
 				std::vector<double> lo(G), hi(G), Em(G), sd(G);
 				for (int g = 0; g < G; g++) {
 					lo[g] = groupsForOutput[g].Emin; hi[g] = groupsForOutput[g].Emax;
@@ -356,6 +364,12 @@ void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, d
 	          << ", HeII " << absHeII << ", escaped at maxRadius " << escaped << ", left on stopped rays " << stopped
 	          << ", rest (dust, in transit, empty pixels) " << luminosity - absHI - absHeI - absHeII - escaped - stopped << "\n"
 	          << "  recombinations/s: HII " << rec.HII << ", HeII " << rec.HeII << ", HeIII " << rec.HeIII << "\n";
+	if (rays.photonsInFlight) {
+		const double inFlight = rays.photonsNowInFlight();
+		std::cout << "  photons since the start: emitted " << rays.photonsEmitted << ", absorbed " << rays.photonsAbsorbed
+		          << ", left the region " << rays.photonsLeft << ", in flight " << inFlight << ", balance error "
+		          << (rays.photonsAbsorbed + rays.photonsLeft + inFlight) / std::max(rays.photonsEmitted, 1e-300) - 1.0 << "\n";
+	}
 	if (mesh.hasDust)
 		std::cout << "  dust: absorbs ionising " << rays.dustAbsorbedIonising << " photons/s; non-ionising source "
 		          << rays.sourceNonIonising << ", absorbed by dust " << rays.dustAbsorbedNonIonising
@@ -452,6 +466,13 @@ RunParameters parseRayParamFile(const std::string& fileName) {
 		else if (key == "meanMolecularWeight")    par.temperature.meanMolecularWeight = std::stod(value);
 		else if (key == "hydrogenMassFraction")   par.temperature.hydrogenMassFraction = std::stod(value);
 		else if (key == "lightTravel")            par.lightTravel = parseBool(key, value);
+		else if (key == "photonsInFlight")        par.photonsInFlight = parseBool(key, value);
+		else if (key == "coneHalfAngle")          par.coneHalfAngle = std::stod(value);
+		else if (key == "coneAxis") {
+			par.coneAxis = parseList(value);
+			if (par.coneAxis.size() != 3)
+				throw std::runtime_error("Invalid coneAxis: " + value);
+		}
 		else if (key == "thermalEvolution")       par.temperature.thermalEvolution = parseBool(key, value);
 		else if (key == "coolingBaseline")        par.temperature.coolingBaseline = parseBool(key, value);
 		else if (key == "minimumTemperature")     par.temperature.minimumTemperature = std::stod(value);

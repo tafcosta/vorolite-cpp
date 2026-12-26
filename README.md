@@ -113,6 +113,8 @@ Lengths, positions and times are in the code units of the snapshot. Default valu
 - `minimumTemperature`: Temperature floor in K with thermal evolution (10).
 - `hydrogenMassFraction`: Hydrogen mass fraction X; helium is 1 - X (0.76; 1 for pure hydrogen).
 - `lightTravel`: Limit the radiation to distances c t from the source (true; false for an infinite speed of light).
+- `coneHalfAngle`, `coneAxis`: Let the source shine only into two opposite cones of this half-angle in degrees about this axis (90, i.e. all directions; 0, 0, 1). Inside the cones the source is as bright as an isotropic one with the given luminosity; `lumTotal` and the "source" line of the photon budget remain the isotropic values.
+- `photonsInFlight`: Follow the photons along the rays (`false`). By default the light along a ray is recomputed at every step from the current source and gas, and only its first arrival is limited by the speed of light; a change in a light curve is then felt everywhere at once. With `true`, the photons emitted in each step move outward by c `dtime` per step and are absorbed by the gas they meet at that moment. Use it when the source varies faster than light crosses the region, or when the photons in transit are a sizeable part of all photons emitted. It takes 4 bytes per ray, frequency group and step of the crossing time `maxRadius`/c, and `dtime` must stay the same through the run. The log then also gives the photons emitted, absorbed, gone and in flight since the start.
 
 **Files**
 
@@ -137,6 +139,7 @@ The scripts in `analysis/` read text or HDF5 outputs (`read_vorolite.py` does th
 - `front_3d.py`: Interactive 3D view of the radiation front, a page to open in a browser (rotate, zoom, step through time), with the cool gas as solid surfaces if `--snap` is given (built from the volume each cell adds to the grid, so pc-sized cloudlets still show), or (`--clouds outflow`) only the cool outflowing cloudlets coloured by radial velocity, over the rest of the cool gas drawn faintly. `--zoom` shows a smaller box around the AGN in more detail. Needs scikit-image.
 - `plot_output.py`: Slices through the source and radial profiles.
 - `dust_populations.py`: For runs with `dustField`: recovers the radiation field per frequency group from `DustAbsorbedPowerGroup`, then treats each grain population (size x composition tracer, e.g. `DustGasRatio_a0.1_type1`) as test grains in it: equilibrium temperatures, absorbed power, emission in the five MIRI bands and a blackbody fit to 10-21 um as in Haidar et al.
+- `make_mesh.py`, `setup_vorolite.py`, `agn_map.py`: Mock JWST/MIRI maps of dust lit by an AGN in light cones. They make a mesh file if Arepo wrote none, write the parameter file, and map the light absorbed by dust in a run (`agn_map.py SNAPSHOT --vorolite HIIfraction_NNN.hdf5`).
 - `dust_heating.py`: For runs with `dustField`: the radiation field seen by the dust in the cones and the disc plane, equilibrium dust temperatures for three grain sizes, and the power absorbed by dust in apertures along the axis (the most IR the dust there can emit).
 - `phase_diagram.py`: Density-temperature diagrams coloured by ionisation, for all gas and for outflowing gas.
 - `outflow_phases.py`: Share of cool neutral, cool photoionised and hot gas in each velocity bin of the outflow, and their density distributions.
