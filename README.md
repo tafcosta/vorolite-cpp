@@ -1,12 +1,12 @@
 # VoroLite++
 
-Radiative transfer from a point source, such as an AGN, on the Voronoi mesh of an Arepo snapshot. Follows the time-dependent ionisation of hydrogen and helium, with optional heating, cooling and dust.
+Vorolite++ solves for radiative transfer from a point source, such as an AGN, on the Voronoi mesh of an Arepo snapshot. It follows the time-dependent ionisation of hydrogen and helium, with optional heating, cooling and dust absorption.
 
-For column densities only, see the branch `column-density-tracer`.
+To use Vorolite++ to calculate column densities along rays only, without radiative transfer, use the branch `column-density-tracer`.
 
 ## Build
 
-Needs a C++20 compiler, HDF5 (with C++ bindings) and chealpix.
+Compilation requires a C++20 compiler, HDF5 (with C++ bindings) and chealpix.
 
 ```
 git clone https://github.com/tafcosta/vorolite-cpp.git
@@ -14,7 +14,7 @@ cd vorolite-cpp
 make
 ```
 
-If the libraries are not found, set `HDF5_INC`, `HDF5_LIB`, `HEALPIX_INC` and `HEALPIX_LIB`.
+If the libraries are not found, set `HDF5_INC`, `HDF5_LIB`, `HEALPIX_INC` and `HEALPIX_LIB` in the makefile.
 
 ## Run
 
