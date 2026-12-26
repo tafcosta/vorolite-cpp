@@ -1,50 +1,19 @@
 #include "common_includes.h"
 #include "Mesh.h"
+#include "Parameters.h"
 #include "Photochemistry.h"
 #include "Rays.h"
 #include "Source.h"
 #include "SourceVariable.h"
 #include "Spectrum.h"
 
-struct RunParameters {
-	bool cosmo = false;
-	int nOutputs = 100;
-
-	double HIionisationCrossSection   = 0.0;
-	double HeIionisationCrossSection  = 0.0;
-	double HeIIionisationCrossSection = 0.0;
-	double dustAbsorptionOpacity      = 0.0;
-
-	double maxRadius = 0.0;
-	std::vector<double> sourcePosition = std::vector<double>(3, 0.5);
-	double lumTotal = 0.0;
-	double timeMax  = 0.0;
-	double dtime    = 1.e-9;
-	int64_t Nside   = 4;
-	double greyExcessEnergy = 0.0;   // eV deposited per absorption in grey mode (thermal evolution)
-
-	std::string outputFormat  = "text";     // text | hdf5
-	std::string outputSpacing = "linear";   // linear | log
-	double firstOutputTime    = 0.0;        // first output time for log spacing (0: timeMax / 1000)
-
-	std::string meshFile, snapFile, outputDirectory, initHIIFile, lightcurveFile;
-	bool lightTravel = true;   // false: infinite speed of light
-	bool photonsInFlight = false;   // true: follow the photons along the rays
-	double coneHalfAngle = 90.0;    // degrees; 90: the source shines in all directions
-	std::vector<double> coneAxis = {0.0, 0.0, 1.0};
-	std::string dustField;   // snapshot field with the dust-to-gas mass ratio (e.g. DGR); empty = no dust from snapshot
-
-	SpectrumSettings spectrum;   // frequency groups; none = single grey group with the cross-sections above
-	TemperatureSettings temperature;
-};
-
 static std::vector<FrequencyGroup> groupsForOutput;   // frequency groups, for the dust output's attributes
-
-RunParameters parseRayParamFile(const std::string& fileName);
 void writeIonisationState(const std::string& fileName, Mesh& mesh, double time);
 void writeIonisationStateHDF5(const std::string& fileName, Mesh& mesh, double time, bool withCoordinates);
 std::vector<double> makeOutputTimes(const RunParameters& par);
 void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, double luminosity);
+std::vector<double> linearOutputTimes(double timeMax, int numberOfOutputs);
+std::vector<double> logarithmicOutputTimes(double firstTime, double timeMax, int numberOfOutputs);
 
 // Wall-clock timer for the run summary
 struct PhaseTimer {
@@ -208,26 +177,35 @@ int main(int argc, char* argv[]) {
 	return 0;
 }
 
-// Output times: nOutputs times up to timeMax, evenly spaced or logarithmically spaced from firstOutputTime
 std::vector<double> makeOutputTimes(const RunParameters& par) {
-	if (par.outputSpacing != "linear" && par.outputSpacing != "log")
-		throw std::runtime_error("Unknown outputSpacing '" + par.outputSpacing + "' (use linear or log)");
-	std::vector<double> t(std::max(par.nOutputs, 1));
-	const int n = static_cast<int>(t.size());
-	if (par.outputSpacing == "linear" || n == 1) {
-		for (int k = 0; k < n; k++)
-			t[k] = par.timeMax * (k + 1) / n;
-	} else {
-		const double t1 = (par.firstOutputTime > 0.0) ? par.firstOutputTime : par.timeMax / 1000.0;
-		if (t1 >= par.timeMax)
-			throw std::runtime_error("firstOutputTime must be smaller than timeMax");
-		for (int k = 0; k < n; k++)
-			t[k] = t1 * std::pow(par.timeMax / t1, static_cast<double>(k) / (n - 1));
-		if (t1 < par.dtime)
-			std::cout << "Warning: firstOutputTime < dtime: the first outputs fall within the first step and are merged" << std::endl;
-	}
-	return t;
+	
+	if (par.outputSpacing == "linear")
+		return linearOutputTimes(par.timeMax, par.nOutputs);
+	if (par.outputSpacing == "log")
+		return logarithmicOutputTimes(par.firstOutputTime, par.timeMax, par.nOutputs);
+
+	throw std::runtime_error("Unrecognised outputSpacing '" + par.outputSpacing + "' (use linear or log)");
 }
+
+std::vector<double> linearOutputTimes(double timeMax, int numberOfOutputs) {
+	std::vector<double> times(numberOfOutputs);
+
+	for (int k = 0; k < numberOfOutputs; k++)
+		times[k] = timeMax * (k + 1) / numberOfOutputs;
+	
+	return times;
+}
+
+std::vector<double> logarithmicOutputTimes(double firstTime, double timeMax, int numberOfOutputs) {
+	const double ratio = timeMax / firstTime;
+	std::vector<double> times(numberOfOutputs);
+	
+	for (int k = 0; k < numberOfOutputs; k++)
+		times[k] = firstTime * std::pow(ratio, double(k) / (numberOfOutputs - 1));
+	
+	return times;
+}
+
 
 // HDF5 output, compressed. Datasets (one value per cell, in the order of Index):
 //   Index (snapshot index of the cell), HI, HeII, HeIII (fractions, single precision; HI rather than HII so that
@@ -377,116 +355,3 @@ void printPhotonBudget(Mesh& mesh, Rays& rays, Photochemistry& photochemistry, d
 	std::cout << std::defaultfloat << std::flush;
 }
 
-static bool parseBool(const std::string& key, const std::string& value) {
-	if (value == "true" || value == "1")  return true;
-	if (value == "false" || value == "0") return false;
-	throw std::runtime_error("Invalid value for " + key + ": " + value + " (use true or false)");
-}
-
-static std::vector<double> parseList(const std::string& value) {
-	std::string v = value;
-	std::replace(v.begin(), v.end(), ',', ' ');
-	std::stringstream ss(v);
-	std::vector<double> out;
-	double x;
-	while (ss >> x)
-		out.push_back(x);
-	return out;
-}
-
-static std::string trim(const std::string& s) {
-	const auto first = s.find_first_not_of(" \t\r");
-	if (first == std::string::npos)
-		return "";
-	const auto last = s.find_last_not_of(" \t\r");
-	return s.substr(first, last - first + 1);
-}
-
-RunParameters parseRayParamFile(const std::string& fileName) {
-	std::ifstream inputFile(fileName);
-	if (!inputFile.is_open())
-		throw std::runtime_error("Cannot open parameter file: " + fileName);
-
-	RunParameters par;
-	std::string line;
-
-	while (std::getline(inputFile, line)) {
-		line = trim(line);
-		if (line.empty() || line[0] == '#')
-			continue;
-
-		const auto eq = line.find('=');
-		if (eq == std::string::npos) {
-			std::cerr << "Warning: ignoring line without '=' in " << fileName << ": " << line << std::endl;
-			continue;
-		}
-		const std::string key   = trim(line.substr(0, eq));
-		const std::string value = trim(line.substr(eq + 1));
-
-		if (key == "cosmo") {
-			if (value == "true" || value == "1")       par.cosmo = true;
-			else if (value == "false" || value == "0") par.cosmo = false;
-			else throw std::runtime_error("Invalid value for cosmo: " + value);
-		}
-		else if (key == "nOutputs")                   par.nOutputs = std::stoi(value);
-		else if (key == "HIionisationCrossSection")   par.HIionisationCrossSection = std::stod(value);
-		else if (key == "HeIionisationCrossSection")  par.HeIionisationCrossSection = std::stod(value);
-		else if (key == "HeIIionisationCrossSection") par.HeIIionisationCrossSection = std::stod(value);
-		else if (key == "dustAbsorptionOpacity")      par.dustAbsorptionOpacity = std::stod(value);
-		else if (key == "maxRadius")                  par.maxRadius = std::stod(value);
-		else if (key == "sourceLocation") {
-			std::string v = value;
-			std::replace(v.begin(), v.end(), ',', ' ');
-			std::stringstream locStream(v);
-			double x, y, z;
-			if (!(locStream >> x >> y >> z))
-				throw std::runtime_error("Invalid sourceLocation: " + value);
-			par.sourcePosition = {x, y, z};
-		}
-		else if (key == "lumTotal")        par.lumTotal = std::stod(value);
-		else if (key == "timeMax")         par.timeMax = std::stod(value);
-		else if (key == "dtime")           par.dtime = std::stod(value);
-		else if (key == "Nside")           par.Nside = std::stoll(value);
-		else if (key == "meshFile")        par.meshFile = value;
-		else if (key == "snapFile")        par.snapFile = value;
-		else if (key == "outputDirectory") par.outputDirectory = value;
-		else if (key == "initHIIFile")     par.initHIIFile = value;
-		else if (key == "lightcurveFile")  par.lightcurveFile = value;
-		else if (key == "frequencyGroups")      par.spectrum.groupEdges = parseList(value);
-		else if (key == "spectrum")             par.spectrum.type = value;
-		else if (key == "spectralIndex")        par.spectrum.spectralIndex = std::stod(value);
-		else if (key == "opticalSpectralIndex") par.spectrum.opticalSpectralIndex = std::stod(value);
-		else if (key == "breakEnergy")          par.spectrum.breakEnergy = std::stod(value);
-		else if (key == "dustField")            par.dustField = value;
-		else if (key == "blackbodyTemperature") par.spectrum.blackbodyTemperature = std::stod(value);
-		else if (key == "spectrumFile")         par.spectrum.spectrumFile = value;
-		else if (key == "temperatureMode")        par.temperature.mode = value;
-		else if (key == "constantTemperature")    par.temperature.constantTemperature = std::stod(value);
-		else if (key == "starFormingTemperature") par.temperature.starFormingTemperature = std::stod(value);
-		else if (key == "meanMolecularWeight")    par.temperature.meanMolecularWeight = std::stod(value);
-		else if (key == "hydrogenMassFraction")   par.temperature.hydrogenMassFraction = std::stod(value);
-		else if (key == "lightTravel")            par.lightTravel = parseBool(key, value);
-		else if (key == "photonsInFlight")        par.photonsInFlight = parseBool(key, value);
-		else if (key == "coneHalfAngle")          par.coneHalfAngle = std::stod(value);
-		else if (key == "coneAxis") {
-			par.coneAxis = parseList(value);
-			if (par.coneAxis.size() != 3)
-				throw std::runtime_error("Invalid coneAxis: " + value);
-		}
-		else if (key == "thermalEvolution")       par.temperature.thermalEvolution = parseBool(key, value);
-		else if (key == "coolingBaseline")        par.temperature.coolingBaseline = parseBool(key, value);
-		else if (key == "minimumTemperature")     par.temperature.minimumTemperature = std::stod(value);
-		else if (key == "greyExcessEnergy")       par.greyExcessEnergy = std::stod(value);
-		else if (key == "initialIonisation")      par.temperature.initialIonisation = value;
-		else if (key == "outputFormat")           par.outputFormat = value;
-		else if (key == "outputSpacing")          par.outputSpacing = value;
-		else if (key == "firstOutputTime")        par.firstOutputTime = std::stod(value);
-		else
-			std::cerr << "Warning: unknown parameter '" << key << "' in " << fileName << " (ignored)" << std::endl;
-	}
-
-	if (!par.outputDirectory.empty() && par.outputDirectory.back() != '/')
-		par.outputDirectory += '/';
-
-	return par;
-}
