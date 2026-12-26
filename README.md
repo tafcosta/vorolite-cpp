@@ -1,6 +1,6 @@
 # VoroLite++
 
-Vorolite++ solves for radiative transfer from a point source, such as an AGN, on the Voronoi mesh of an Arepo snapshot. It follows the time-dependent ionisation of hydrogen and helium, with optional heating, cooling and dust absorption.
+Vorolite++ solves for multi-frequency radiative transfer from a point source, such as an AGN, on the Voronoi mesh of an Arepo snapshot. It follows the time-dependent ionisation of hydrogen and helium, with optional heating, cooling and dust absorption.
 
 To use Vorolite++ to calculate column densities along rays only, without radiative transfer, use the branch `column-density-tracer`.
 
