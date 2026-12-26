@@ -2,7 +2,7 @@
 
 VoroLite++ is a C++ tool for radiative transfer on a Voronoi grid. It traces rays from a point source, such as an AGN, through the cells of an Arepo snapshot and follows the time-dependent ionisation of hydrogen and helium. The gas temperature can either be kept fixed or evolved with photoheating and cooling. The tool works with Arepo snapshot files and requires a parameter file to configure the run.
 
-This branch contains the radiative transfer code. The original ray tracing tool for column densities is on the `main` branch.
+This repository contains the radiative transfer code. The original ray tracing tool for column densities is kept under the tag `column-density`.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ This branch contains the radiative transfer code. The original ray tracing tool 
 To compile and run VoroLite++, follow these steps:
 
 1. Clone the repository:
-   - `git clone -b dev/radiative-transfer https://github.com/tafcosta/vorolite-cpp.git`
+   - `git clone https://github.com/tafcosta/vorolite-cpp.git`
    - `cd vorolite-cpp`
 
 2. Compile the code:
