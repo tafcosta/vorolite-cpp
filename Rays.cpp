@@ -344,7 +344,7 @@ void Rays::outputResults(std::string& ofileName) {
                    << std::setw(6)  << i
                    << std::setw(10) << std::fixed << std::setprecision(3) << theta[i]
                    << std::setw(10) << std::fixed << std::setprecision(3) << phi[i]
-                   << std::setw(15) << std::fixed << std::setprecision(6) << columnDensity[i]
+                   << std::setw(15) << std::scientific << std::setprecision(6) << columnDensity[i]
                    << std::setw(15) << std::fixed << std::setprecision(6) << columnVelocity[i]
                    << std::setw(15) << std::fixed << std::setprecision(6) << distanceTravelled[i]
                    << std::setw(6)  << flagRay[i]
