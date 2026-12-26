@@ -37,7 +37,7 @@ CPPFLAGS += -I$(HDF5_INC) $(if $(HEALPIX_INC),-I$(HEALPIX_INC))
 LDFLAGS  += -L$(HDF5_LIB) $(if $(HEALPIX_LIB),-L$(HEALPIX_LIB))
 LDLIBS   += -lhdf5_cpp -lhdf5 $(HEALPIX_LIBS)
 
-SRCS = VoroLite.cpp Mesh.cpp Rays.cpp Photochemistry.cpp Source.cpp SourceVariable.cpp Spectrum.cpp
+SRCS = VoroLite.cpp Mesh.cpp Rays.cpp Parameters.cpp Photochemistry.cpp Source.cpp SourceVariable.cpp Spectrum.cpp
 OBJS = $(SRCS:.cpp=.o)
 TARGET = vorolite
 
